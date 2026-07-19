@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         北邮人论坛 · Product UI（整站现代化版）
 // @namespace    https://bbs.byr.cn/
-// @version      6.2.4
+// @version      6.2.5
 // @description  将经典论坛升级为现代产品 UI；严格提取主题标题，并为原生回复表单增加可同步的匿名回复开关。
 // @author       ChatGPT
 // @match        https://bbs.byr.cn/*
@@ -3252,9 +3252,14 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   }
 
   function topicAnchorIn(node) {
+    // Matches text that is ENTIRELY a date/time stamp (HH:MM[:SS], 今天/昨天
+    // + time, YYYY-MM-DD or MM-DD with -/./ separators, optional trailing
+    // time) so a metadata link never outranks a real title on text length.
+    const metadataOnly = /^(?:(?:今天|昨天)\s*\d{1,2}:\d{2}(?::\d{2})?|(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?)$/;
     const anchors = [...node.querySelectorAll('a[href]')]
       .filter((a) => articleHref(a))
-      .filter((a) => !/^(回复|回帖|查看|原文|更多)$/i.test(text(a)));
+      .filter((a) => !/^(回复|回帖|查看|原文|更多)$/i.test(text(a)))
+      .filter((a) => !metadataOnly.test(text(a)));
     return anchors.sort((a, b) => text(b).length - text(a).length)[0] || null;
   }
 
