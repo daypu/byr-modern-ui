@@ -912,17 +912,17 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return [...new Set(nodes.filter(Boolean))];
   }
 
-  function collectPostNodes() {
-    const tables = [...document.querySelectorAll('table.article')]
+  function collectPostNodes(root = document) {
+    const tables = [...root.querySelectorAll('table.article')]
       .filter((node) => !node.closest(`#${APP_ID}`));
     if (tables.length) return tables;
 
-    const wraps = [...document.querySelectorAll('.a-wrap')]
+    const wraps = [...root.querySelectorAll('.a-wrap')]
       .filter((node) => !node.closest(`#${APP_ID}`))
       .filter((node) => !node.parentElement?.closest('.a-wrap'));
     if (wraps.length) return wraps;
 
-    const contents = [...document.querySelectorAll('.a-content-wrap')]
+    const contents = [...root.querySelectorAll('.a-content-wrap')]
       .filter((node) => !node.closest(`#${APP_ID}`));
 
     return unique(contents.map((node) => (
@@ -1700,6 +1700,22 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return 1;
   }
 
+  function firstArticlePageUrl(urlLike) {
+    const url = new URL(urlLike);
+
+    if (url.hash.includes('?')) {
+      const [route, query = ''] = url.hash.split('?');
+      const params = new URLSearchParams(query);
+      params.delete('p');
+      const nextQuery = params.toString();
+      url.hash = nextQuery ? `${route}?${nextQuery}` : route;
+    } else {
+      url.searchParams.delete('p');
+    }
+
+    return url.href;
+  }
+
   function getFloor(post, index) {
     const explicit = getExplicitFloor(post);
     if (explicit) return explicit === 1 ? '楼主' : `${explicit} 楼`;
@@ -1966,6 +1982,21 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     });
   }
 
+  function resolveThreadPosts(posts, pageNumber, recoveredOriginal) {
+    if (pageNumber <= 1) {
+      return { threadPost: posts[0] ?? null, comments: posts.slice(1) };
+    }
+
+    if (!recoveredOriginal) {
+      return { threadPost: null, comments: posts };
+    }
+
+    return {
+      threadPost: recoveredOriginal,
+      comments: posts.filter((post) => post.fingerprint !== recoveredOriginal.fingerprint),
+    };
+  }
+
   function makeAuthorBlock(postData, owner) {
     const main = document.createElement('div');
     main.className = 'bcv-author-main';
@@ -2030,6 +2061,23 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       actions.append(...postData.actions);
       card.appendChild(actions);
     }
+
+    return card;
+  }
+
+  function makeUnavailableThread(titleValue) {
+    const card = document.createElement('article');
+    card.className = 'bcv-thread bcv-thread-unavailable';
+
+    const title = document.createElement('h1');
+    title.className = 'bcv-thread-title';
+    title.textContent = titleValue;
+    card.appendChild(title);
+
+    const notice = document.createElement('p');
+    notice.className = 'bcv-thread-unavailable-notice';
+    notice.textContent = '原始楼层暂不可用，仅展示本页回复。';
+    card.appendChild(notice);
 
     return card;
   }
@@ -2393,7 +2441,32 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return `${location.href}|${posts.length}|${nodeText(first).slice(0, 80)}|${nodeText(last).slice(-80)}`;
   }
 
-  function mountView(force = false) {
+  async function recoverFirstPagePost(firstPageUrl) {
+    try {
+      const response = await window.fetch(firstPageUrl, { credentials: 'same-origin' });
+      if (!response.ok) return null;
+
+      const html = await response.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const base = doc.querySelector('base') || doc.createElement('base');
+      base.href = firstPageUrl;
+      doc.head?.prepend(base);
+
+      for (const [index, node] of collectPostNodes(doc).entries()) {
+        const parsed = parsePost(node, index);
+        if (parsed) {
+          parsed.floor = '楼主';
+          return parsed;
+        }
+      }
+
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function mountView(force = false) {
     if (state.mounting) return false;
     applyRootState();
 
@@ -2414,46 +2487,58 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     }
 
     state.mounting = true;
+    const requestedUrl = location.href;
     try {
       const parsed = dedupePosts(nodes.map(parsePost).filter(Boolean));
       if (!parsed.length) return false;
 
+      const pageNumber = getPageNumber();
+      const recoveredOriginal = pageNumber > 1
+        ? await recoverFirstPagePost(firstArticlePageUrl(requestedUrl))
+        : null;
+
+      if (location.href !== requestedUrl || !shouldRender()) {
+        scheduleRebuild(0, true);
+        return false;
+      }
+
+      const { threadPost, comments } = resolveThreadPosts(parsed, pageNumber, recoveredOriginal);
+
       document.getElementById(APP_ID)?.remove();
       showOriginal();
 
-      const first = parsed[0];
-      state.ownerKey = first.author.key;
-      const threadTitle = findDocumentTitle(first.source, first.header.title);
+      state.ownerKey = threadPost?.author?.key || '';
+      const threadTitle = findDocumentTitle(threadPost?.source ?? null, threadPost?.header?.title ?? '');
 
       const app = document.createElement('main');
       app.id = APP_ID;
       app.setAttribute('aria-label', '现代评论区视图');
-      app.appendChild(makeToolbar(Math.max(0, parsed.length - 1)));
-      app.appendChild(makeThread(first, threadTitle));
+      app.appendChild(makeToolbar(comments.length));
+      app.appendChild(threadPost ? makeThread(threadPost, threadTitle) : makeUnavailableThread(threadTitle));
 
       const sectionHead = document.createElement('div');
       sectionHead.className = 'bcv-section-head';
       const heading = document.createElement('h2');
       heading.textContent = '全部评论';
       const count = document.createElement('span');
-      count.textContent = `${Math.max(0, parsed.length - 1)} 条`;
+      count.textContent = `${comments.length} 条`;
       sectionHead.append(heading, count);
       app.appendChild(sectionHead);
 
-      const comments = document.createElement('section');
-      comments.className = 'bcv-comments';
-      comments.setAttribute('aria-label', '评论列表');
+      const commentsSection = document.createElement('section');
+      commentsSection.className = 'bcv-comments';
+      commentsSection.setAttribute('aria-label', '评论列表');
 
-      if (parsed.length === 1) {
+      if (!comments.length) {
         const empty = document.createElement('div');
         empty.className = 'bcv-empty';
         empty.textContent = '暂时还没有回复。';
-        comments.appendChild(empty);
+        commentsSection.appendChild(empty);
       } else {
-        parsed.slice(1).forEach((post) => comments.appendChild(makeComment(post)));
+        comments.forEach((post) => commentsSection.appendChild(makeComment(post)));
       }
 
-      app.appendChild(comments);
+      app.appendChild(commentsSection);
       const bottom = makeBottomBar();
       if (bottom) app.appendChild(bottom);
 
