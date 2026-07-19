@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         北邮人论坛 · Product UI（整站现代化版）
 // @namespace    https://bbs.byr.cn/
-// @version      6.2.5
+// @version      6.2.6
 // @description  将经典论坛升级为现代产品 UI；严格提取主题标题，并为原生回复表单增加可同步的匿名回复开关。
 // @author       ChatGPT
 // @match        https://bbs.byr.cn/*
@@ -81,7 +81,16 @@
 
   function isArticleRoute() {
     const route = `${location.pathname}${location.hash}`;
-    return /(?:^|\/)article\//i.test(route) || /#!?article\//i.test(route);
+    const looksLikeArticle = /(?:^|\/)article\//i.test(route) || /#!?article\//i.test(route);
+    if (!looksLikeArticle) return false;
+
+    // 回复/发帖/编辑/删除是 getActions() 克隆出的子路由，不是真实的帖子
+    // 详情页，绝不能触发预加载遮罩或现代帖子渲染器。经典 BBS 路由把动作段
+    // 放在 board/id 之后（.../article/board/id/reply）或之前
+    // （.../article/reply/board/id），两种形态都要排除。
+    const composeSubroutePattern =
+      /(?:^|\/|#!?)article\/(?:(?:reply|post|edit|delete)\/[^/?#]+\/[^/?#]+|[^/?#]+\/[^/?#]+\/(?:reply|post|edit|delete))(?:[/?#]|$)/i;
+    return !composeSubroutePattern.test(route);
   }
 
   function shouldRender() {
@@ -171,22 +180,22 @@ html.${PRELOAD_CLASS} body::before {
   content: "正在整理讨论…";
   position: fixed;
   z-index: 2147483000;
-  top: clamp(88px, 16vh, 148px);
-  left: 50%;
+  top: 14px;
+  right: 14px;
   display: flex;
-  align-items: flex-start;
-  width: min(calc(100vw - 24px), var(--bcv-reading-width));
-  min-height: 180px;
-  padding: 24px;
-  transform: translateX(-50%);
+  align-items: center;
+  width: fit-content;
+  max-width: calc(100vw - 28px);
+  min-height: 0;
+  padding: 8px 12px;
   border: 1px solid var(--bcv-line);
-  border-radius: 12px;
+  border-radius: 999px;
   background:
     linear-gradient(90deg, transparent, color-mix(in srgb, var(--bcv-primary-soft) 55%, transparent), transparent) -220px 0 / 220px 100% no-repeat,
     linear-gradient(var(--bcv-surface), var(--bcv-surface));
   box-shadow: var(--bcv-shadow);
   color: var(--bcv-muted);
-  font: 600 13px/1.5 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font: 600 12px/1.4 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   pointer-events: none;
   animation: bcv4-preload-shimmer 1.15s ease-in-out infinite;
 }
