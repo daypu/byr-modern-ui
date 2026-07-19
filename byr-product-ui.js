@@ -1,0 +1,3941 @@
+// ==UserScript==
+// @name         北邮人论坛 · Product UI（整站现代化版）
+// @namespace    https://bbs.byr.cn/
+// @version      6.2.4
+// @description  将经典论坛升级为现代产品 UI；严格提取主题标题，并为原生回复表单增加可同步的匿名回复开关。
+// @author       ChatGPT
+// @match        https://bbs.byr.cn/*
+// @match        http://bbs.byr.cn/*
+// @run-at       document-start
+// @grant        GM_addStyle
+// @grant        GM_registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @license      MIT
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  const APP_ID = 'byr-comment-view-v4';
+  const ROOT_CLASS = 'bcv4-active';
+  const ORIGINAL_CLASS = 'bcv4-original-post';
+  const PRELOAD_CLASS = 'bcv4-preloading';
+
+  const PREF = {
+    enabled: 'bcv4-enabled',
+    theme: 'bcv4-theme',
+    quotes: 'bcv4-collapse-quotes',
+  };
+
+  const state = {
+    enabled: getPref(PREF.enabled, true),
+    temporaryOriginal: false,
+    theme: getPref(PREF.theme, 'auto'),
+    collapseQuotes: getPref(PREF.quotes, true),
+    onlyOwner: false,
+    ownerKey: '',
+    currentUrl: location.href,
+    rebuildTimer: 0,
+    observer: null,
+    mounting: false,
+    lastSignature: '',
+    preloadTimer: 0,
+    booted: false,
+    replyBinding: null,
+  };
+
+  const darkMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
+
+  function getPref(key, fallback) {
+    try {
+      if (typeof GM_getValue === 'function') return GM_getValue(key, fallback);
+    } catch {
+      // 回退到 localStorage。
+    }
+
+    try {
+      const value = localStorage.getItem(key);
+      return value === null ? fallback : JSON.parse(value);
+    } catch {
+      return fallback;
+    }
+  }
+
+  function setPref(key, value) {
+    try {
+      if (typeof GM_setValue === 'function') {
+        GM_setValue(key, value);
+        return;
+      }
+    } catch {
+      // 回退到 localStorage。
+    }
+
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // 设置仍会在当前页面生效。
+    }
+  }
+
+  function isArticleRoute() {
+    const route = `${location.pathname}${location.hash}`;
+    return /(?:^|\/)article\//i.test(route) || /#!?article\//i.test(route);
+  }
+
+  function shouldRender() {
+    return state.enabled && !state.temporaryOriginal && isArticleRoute();
+  }
+
+  function resolvedTheme() {
+    if (state.theme === 'auto') return darkMedia?.matches ? 'dark' : 'light';
+    return state.theme;
+  }
+
+  function applyRootState() {
+    const root = document.documentElement;
+    if (!root) return;
+    root.classList.toggle(ROOT_CLASS, shouldRender());
+    root.dataset.bcv4Theme = resolvedTheme();
+    root.dataset.bcv4Quotes = state.collapseQuotes ? 'collapsed' : 'expanded';
+    if (!shouldRender()) root.classList.remove(PRELOAD_CLASS);
+  }
+
+  function setPreloading(active) {
+    const root = document.documentElement;
+    if (!root) return;
+
+    const next = Boolean(active && shouldRender());
+    root.classList.toggle(PRELOAD_CLASS, next);
+    clearTimeout(state.preloadTimer);
+
+    // 解析失败或网络极慢时必须自动恢复原页面，避免永久白屏。
+    if (next) {
+      state.preloadTimer = window.setTimeout(() => {
+        root.classList.remove(PRELOAD_CLASS);
+      }, 8000);
+    }
+  }
+
+  const css = String.raw`
+html.${ROOT_CLASS} {
+  --bcv-bg: #f6f7f9;
+  --bcv-surface: #ffffff;
+  --bcv-soft: #f7f9fc;
+  --bcv-soft-2: #eef2f7;
+  --bcv-text: #1d2430;
+  --bcv-text-2: #556071;
+  --bcv-muted: #8a94a4;
+  --bcv-line: #e4e8ee;
+  --bcv-line-strong: #d7dde6;
+  --bcv-primary: #245eb7;
+  --bcv-primary-soft: #edf4ff;
+  --bcv-owner: #8a5c14;
+  --bcv-owner-soft: #fff4d9;
+  --bcv-shadow: 0 6px 22px rgba(20, 31, 48, .055);
+  --bcv-reading-width: 760px;
+  color-scheme: light;
+}
+
+html.${ROOT_CLASS}[data-bcv4-theme="dark"] {
+  --bcv-bg: #11151b;
+  --bcv-surface: #181d25;
+  --bcv-soft: #1e242e;
+  --bcv-soft-2: #242b36;
+  --bcv-text: #edf1f7;
+  --bcv-text-2: #b5bfcc;
+  --bcv-muted: #808b9a;
+  --bcv-line: #2a323d;
+  --bcv-line-strong: #36404d;
+  --bcv-primary: #8bb3ff;
+  --bcv-primary-soft: #213455;
+  --bcv-owner: #efc66f;
+  --bcv-owner-soft: #3a301e;
+  --bcv-shadow: 0 8px 26px rgba(0, 0, 0, .22);
+  color-scheme: dark;
+}
+
+/*
+ * 首屏防闪烁：脚本在 document-start 阶段先隐藏旧帖子 DOM，
+ * 新视图挂载完成后再原子切换。这里只影响帖子详情页。
+ */
+html.${PRELOAD_CLASS} body table.article,
+html.${PRELOAD_CLASS} body .a-wrap,
+html.${PRELOAD_CLASS} body .a-content-wrap {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+html.${PRELOAD_CLASS} body::before {
+  content: "正在整理讨论…";
+  position: fixed;
+  z-index: 2147483000;
+  top: clamp(88px, 16vh, 148px);
+  left: 50%;
+  display: flex;
+  align-items: flex-start;
+  width: min(calc(100vw - 24px), var(--bcv-reading-width));
+  min-height: 180px;
+  padding: 24px;
+  transform: translateX(-50%);
+  border: 1px solid var(--bcv-line);
+  border-radius: 12px;
+  background:
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--bcv-primary-soft) 55%, transparent), transparent) -220px 0 / 220px 100% no-repeat,
+    linear-gradient(var(--bcv-surface), var(--bcv-surface));
+  box-shadow: var(--bcv-shadow);
+  color: var(--bcv-muted);
+  font: 600 13px/1.5 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  pointer-events: none;
+  animation: bcv4-preload-shimmer 1.15s ease-in-out infinite;
+}
+
+@keyframes bcv4-preload-shimmer {
+  to {
+    background-position: calc(100% + 220px) 0, 0 0;
+  }
+}
+
+html.${ROOT_CLASS} body {
+  background: var(--bcv-bg) !important;
+}
+
+html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
+  display: none !important;
+}
+
+#${APP_ID} {
+  width: min(calc(100% - 20px), 980px);
+  margin: 8px auto 28px;
+  color: var(--bcv-text);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.58;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#${APP_ID},
+#${APP_ID} *,
+#${APP_ID} *::before,
+#${APP_ID} *::after {
+  box-sizing: border-box;
+}
+
+#${APP_ID} a {
+  color: var(--bcv-primary) !important;
+  text-decoration: none !important;
+}
+
+#${APP_ID} a:hover {
+  text-decoration: none !important;
+}
+
+#${APP_ID} .bcv-toolbar,
+#${APP_ID} .bcv-thread,
+#${APP_ID} .bcv-section-head,
+#${APP_ID} .bcv-comments,
+#${APP_ID} .bcv-bottom {
+  width: min(100%, var(--bcv-reading-width));
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 顶部控制条：减少高度与视觉干扰。 */
+#${APP_ID} .bcv-toolbar {
+  position: sticky;
+  top: 5px;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 35px;
+  margin-bottom: 8px;
+  padding: 4px 5px 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--bcv-line) 90%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bcv-surface) 90%, transparent);
+  box-shadow: 0 2px 10px rgba(20, 31, 48, .045);
+  backdrop-filter: blur(14px) saturate(135%);
+}
+
+#${APP_ID} .bcv-toolbar-title {
+  min-width: 0;
+  margin-right: auto;
+  color: var(--bcv-text-2);
+  font-size: 12.5px;
+  font-weight: 720;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#${APP_ID} .bcv-toolbar-count {
+  margin-left: 4px;
+  color: var(--bcv-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+#${APP_ID} .bcv-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--bcv-text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease, border-color .14s ease;
+}
+
+#${APP_ID} .bcv-button:hover,
+#${APP_ID} .bcv-button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--bcv-primary) 18%, transparent);
+  background: var(--bcv-primary-soft);
+  color: var(--bcv-primary);
+}
+
+/* 主帖：独立但克制，避免大卡片感。 */
+#${APP_ID} .bcv-thread {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 18px 20px 16px;
+  /* 不再裁切正文。超宽内容由正文自身换行或在内部滚动。 */
+  overflow: visible;
+  border: 1px solid var(--bcv-line);
+  border-radius: 12px;
+  background: var(--bcv-surface);
+  box-shadow: var(--bcv-shadow);
+}
+
+#${APP_ID} .bcv-thread-title {
+  margin: 0 0 11px;
+  color: var(--bcv-text);
+  font-size: clamp(20px, 2.5vw, 25px);
+  font-weight: 760;
+  line-height: 1.32;
+  letter-spacing: -.014em;
+  overflow-wrap: anywhere;
+}
+
+#${APP_ID} .bcv-author-row,
+#${APP_ID} .bcv-comment-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 头像保持原图比例，不再强制裁剪成圆形。 */
+#${APP_ID} .bcv-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  border: 1px solid var(--bcv-line);
+  border-radius: 7px;
+  background: var(--bcv-soft);
+  color: var(--bcv-muted);
+  font-size: 11px;
+  font-weight: 720;
+  line-height: 1;
+  overflow: hidden;
+  user-select: none;
+}
+
+#${APP_ID} .bcv-author-row > .bcv-avatar {
+  width: 32px;
+  height: 32px;
+  margin-right: 9px;
+  border-radius: 8px;
+}
+
+#${APP_ID} .bcv-comment > .bcv-avatar {
+  margin-top: 1px;
+}
+
+#${APP_ID} .bcv-avatar img,
+#${APP_ID} .bcv-avatar .bcv-avatar-image {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: inherit !important;
+  background-position: center !important;
+  background-repeat: no-repeat !important;
+  background-size: contain !important;
+  object-fit: contain !important;
+}
+
+#${APP_ID} .bcv-avatar-fallback svg {
+  width: 16px;
+  height: 16px;
+  opacity: .64;
+}
+
+#${APP_ID} .bcv-author-main {
+  min-width: 0;
+}
+
+#${APP_ID} .bcv-author-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+#${APP_ID} .bcv-author-name {
+  color: var(--bcv-text) !important;
+  font-size: 13px;
+  font-weight: 710;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+#${APP_ID} .bcv-anon-id {
+  color: var(--bcv-muted);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+#${APP_ID} .bcv-owner-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bcv-owner-soft);
+  color: var(--bcv-owner);
+  font-size: 9.5px;
+  font-weight: 750;
+  line-height: 1;
+}
+
+#${APP_ID} .bcv-meta {
+  margin-top: 1px;
+  color: var(--bcv-muted);
+  font-size: 10.8px;
+  line-height: 1.32;
+}
+
+/* 正文统一为阅读文本，不把 BBS 的 pre 当代码块。 */
+#${APP_ID} .bcv-content {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 11px;
+  color: var(--bcv-text);
+  font-size: 14.5px;
+  line-height: 1.66;
+  overflow-x: auto;
+  overflow-y: visible;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+/*
+ * 防溢出边界：旧帖可能包含固定宽度表格、超长链接、内联 width、
+ * 大图、iframe 或连续英文字符。所有内容都必须留在主帖卡片内部。
+ */
+#${APP_ID} .bcv-content :where(
+  div, p, section, article, aside, header, footer, figure, figcaption,
+  ul, ol, li, dl, dt, dd, blockquote, pre, table, tbody, thead, tfoot,
+  tr, td, th, iframe, object, embed, svg, canvas
+) {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+#${APP_ID} .bcv-content :where([width], [style*="width"], [style*="min-width"]) {
+  max-width: 100% !important;
+}
+
+#${APP_ID} .bcv-content :where([style*="position"], [style*="left"], [style*="right"], [style*="transform"]) {
+  position: static !important;
+  left: auto !important;
+  right: auto !important;
+  transform: none !important;
+}
+
+#${APP_ID} .bcv-content :where([style*="margin-left"], [style*="margin-right"]) {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+#${APP_ID} .bcv-content :where(a, span, code, kbd, samp, td, th) {
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+#${APP_ID} .bcv-content table {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  border-collapse: collapse;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+#${APP_ID} .bcv-content :where(img, video, iframe, object, embed, svg, canvas) {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+#${APP_ID} .bcv-content :where(iframe, object, embed) {
+  width: 100% !important;
+}
+
+#${APP_ID} .bcv-content pre {
+  max-width: 100% !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+#${APP_ID} .bcv-content:is(pre) {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+#${APP_ID} .bcv-thread > .bcv-content {
+  margin-top: 13px;
+  font-size: 15px;
+  line-height: 1.72;
+}
+
+#${APP_ID} .bcv-content > :first-child {
+  margin-top: 0 !important;
+}
+
+#${APP_ID} .bcv-content > :last-child {
+  margin-bottom: 0 !important;
+}
+
+#${APP_ID} .bcv-content p {
+  margin: .32em 0;
+}
+
+#${APP_ID} .bcv-content > pre {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font: inherit !important;
+  line-height: inherit !important;
+  white-space: pre-wrap !important;
+  overflow: visible !important;
+}
+
+#${APP_ID} .bcv-content pre:not(:only-child) {
+  max-width: 100%;
+  overflow: auto;
+  margin: 7px 0 !important;
+  padding: 9px 11px !important;
+  border: 1px solid var(--bcv-line) !important;
+  border-radius: 8px !important;
+  background: var(--bcv-soft) !important;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace !important;
+  font-size: 12px !important;
+  line-height: 1.52 !important;
+}
+
+#${APP_ID} .bcv-content img,
+#${APP_ID} .bcv-content video {
+  max-width: 100% !important;
+  height: auto !important;
+  border-radius: 8px !important;
+}
+
+#${APP_ID} .bcv-content blockquote,
+#${APP_ID} .bcv-detected-quote {
+  margin: 7px 0 !important;
+  padding: 7px 9px !important;
+  border: 0 !important;
+  border-left: 2px solid color-mix(in srgb, var(--bcv-primary) 56%, var(--bcv-line)) !important;
+  border-radius: 0 7px 7px 0 !important;
+  background: var(--bcv-soft) !important;
+  color: var(--bcv-text-2) !important;
+  font-size: 13px !important;
+  line-height: 1.55 !important;
+}
+
+html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
+#${APP_ID} .bcv-long-quote {
+  max-height: 56px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 58%, transparent);
+  mask-image: linear-gradient(#000 58%, transparent);
+}
+
+/* 分区标题。 */
+#${APP_ID} .bcv-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 15px;
+  margin-bottom: 6px;
+  padding: 0 2px;
+}
+
+#${APP_ID} .bcv-section-head h2 {
+  margin: 0;
+  color: var(--bcv-text);
+  font-size: 15px;
+  font-weight: 745;
+  letter-spacing: -.006em;
+}
+
+#${APP_ID} .bcv-section-head span {
+  color: var(--bcv-muted);
+  font-size: 11px;
+}
+
+/* 评论不是一张张大卡片，而是一组紧凑内容流。 */
+#${APP_ID} .bcv-comments {
+  overflow: hidden;
+  border: 1px solid var(--bcv-line);
+  border-radius: 10px;
+  background: var(--bcv-surface);
+}
+
+#${APP_ID} .bcv-comment {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: 9px;
+  padding: 9px 11px 8px;
+  background: var(--bcv-surface);
+  transition: background-color .12s ease;
+}
+
+#${APP_ID} .bcv-comment + .bcv-comment {
+  border-top: 1px solid var(--bcv-line);
+}
+
+#${APP_ID} .bcv-comment:hover {
+  background: color-mix(in srgb, var(--bcv-soft) 66%, var(--bcv-surface));
+}
+
+#${APP_ID} .bcv-comment[hidden] {
+  display: none !important;
+}
+
+#${APP_ID} .bcv-comment-main {
+  min-width: 0;
+}
+
+#${APP_ID} .bcv-comment-head {
+  min-height: 22px;
+  gap: 4px;
+}
+
+#${APP_ID} .bcv-comment-head .bcv-author-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#${APP_ID} .bcv-comment-time,
+#${APP_ID} .bcv-floor {
+  color: var(--bcv-muted);
+  font-size: 10.5px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#${APP_ID} .bcv-floor {
+  margin-left: auto;
+}
+
+#${APP_ID} .bcv-comment .bcv-content {
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.56;
+}
+
+/* 操作栏减弱，悬停时才突出。 */
+#${APP_ID} .bcv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px;
+  margin-top: 4px;
+}
+
+#${APP_ID} .bcv-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: var(--bcv-muted) !important;
+  font-size: 10.5px;
+  font-weight: 620;
+  line-height: 1;
+  opacity: .72;
+  transition: background-color .12s ease, color .12s ease, opacity .12s ease;
+}
+
+#${APP_ID} .bcv-comment:hover .bcv-action,
+#${APP_ID} .bcv-action:hover {
+  opacity: 1;
+}
+
+#${APP_ID} .bcv-action:hover {
+  background: var(--bcv-primary-soft);
+  color: var(--bcv-primary) !important;
+}
+
+#${APP_ID} .bcv-empty {
+  padding: 22px 14px;
+  color: var(--bcv-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+#${APP_ID} .bcv-bottom {
+  display: flex;
+  justify-content: stretch;
+  margin-top: 10px;
+}
+
+#${APP_ID} .bcv-reply-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  width: 100%;
+  min-height: 52px;
+  padding: 9px 11px;
+  border: 1px solid var(--bcv-line);
+  border-radius: 11px;
+  background: var(--bcv-surface);
+}
+
+#${APP_ID} .bcv-reply-copy {
+  min-width: 150px;
+  margin-right: auto;
+}
+
+#${APP_ID} .bcv-reply-title {
+  color: var(--bcv-text);
+  font-size: 13px;
+  font-weight: 730;
+  line-height: 1.35;
+}
+
+#${APP_ID} .bcv-reply-hint {
+  margin-top: 1px;
+  color: var(--bcv-muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+#${APP_ID} .bcv-anonymous-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 31px;
+  padding: 4px 8px;
+  border: 1px solid var(--bcv-line);
+  border-radius: 8px;
+  background: var(--bcv-soft);
+  color: var(--bcv-text-2);
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  user-select: none;
+}
+
+#${APP_ID} .bcv-anonymous-toggle:hover {
+  border-color: color-mix(in srgb, var(--bcv-primary) 35%, var(--bcv-line));
+  background: var(--bcv-primary-soft);
+  color: var(--bcv-primary);
+}
+
+#${APP_ID} .bcv-anonymous-toggle input {
+  width: 15px !important;
+  height: 15px !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  accent-color: var(--bcv-primary);
+  cursor: pointer;
+}
+
+#${APP_ID} .bcv-anonymous-toggle[data-disabled="true"] {
+  opacity: .52;
+  cursor: not-allowed;
+}
+
+#${APP_ID} .bcv-primary {
+  min-height: 31px;
+  padding: 5px 13px;
+  border-color: var(--bcv-primary);
+  background: var(--bcv-primary);
+  color: #fff;
+}
+
+#${APP_ID} .bcv-primary:hover {
+  background: color-mix(in srgb, var(--bcv-primary) 88%, #000);
+  color: #fff;
+}
+
+@media (max-width: 680px) {
+  html.${ROOT_CLASS} {
+    --bcv-reading-width: 100%;
+  }
+
+  #${APP_ID} {
+    width: min(calc(100% - 10px), 980px);
+    margin-top: 4px;
+  }
+
+  #${APP_ID} .bcv-toolbar {
+    top: 3px;
+    min-height: 34px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  #${APP_ID} .bcv-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  #${APP_ID} .bcv-toolbar-title {
+    display: none;
+  }
+
+  #${APP_ID} .bcv-thread {
+    padding: 15px 13px 14px;
+    border-radius: 10px;
+  }
+
+  #${APP_ID} .bcv-thread-title {
+    font-size: 20px;
+  }
+
+  #${APP_ID} .bcv-comments {
+    border-radius: 9px;
+  }
+
+  #${APP_ID} .bcv-comment {
+    grid-template-columns: 25px minmax(0, 1fr);
+    column-gap: 7px;
+    padding: 8px 8px 7px;
+  }
+
+  #${APP_ID} .bcv-comment > .bcv-avatar {
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+  }
+
+  #${APP_ID} .bcv-comment-time {
+    display: none;
+  }
+
+  #${APP_ID} .bcv-comment .bcv-content {
+    font-size: 13.8px;
+  }
+
+  #${APP_ID} .bcv-reply-panel {
+    align-items: stretch;
+    gap: 7px;
+  }
+
+  #${APP_ID} .bcv-reply-copy {
+    flex: 1 0 100%;
+  }
+
+  #${APP_ID} .bcv-anonymous-toggle,
+  #${APP_ID} .bcv-reply-panel .bcv-primary {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+`;
+
+  injectStyle(css);
+  applyRootState();
+  setPreloading(true);
+
+  function injectStyle(value) {
+    if (typeof GM_addStyle === 'function') {
+      GM_addStyle(value);
+      return;
+    }
+
+    const style = document.createElement('style');
+    style.textContent = value;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function nodeText(node) {
+    return (node?.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function innerText(node) {
+    return (node?.innerText || node?.textContent || '').replace(/\r/g, '');
+  }
+
+  function unique(nodes) {
+    return [...new Set(nodes.filter(Boolean))];
+  }
+
+  function collectPostNodes() {
+    const tables = [...document.querySelectorAll('table.article')]
+      .filter((node) => !node.closest(`#${APP_ID}`));
+    if (tables.length) return tables;
+
+    const wraps = [...document.querySelectorAll('.a-wrap')]
+      .filter((node) => !node.closest(`#${APP_ID}`))
+      .filter((node) => !node.parentElement?.closest('.a-wrap'));
+    if (wraps.length) return wraps;
+
+    const contents = [...document.querySelectorAll('.a-content-wrap')]
+      .filter((node) => !node.closest(`#${APP_ID}`));
+
+    return unique(contents.map((node) => (
+      node.closest('table') || node.closest('.article') || node.parentElement
+    )));
+  }
+
+  function visibleSourceText(root) {
+    if (!root) return '';
+
+    const blockTags = new Set([
+      'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DIV', 'DL', 'DT', 'DD',
+      'FIGCAPTION', 'FIGURE', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+      'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION',
+      'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'TR', 'UL',
+    ]);
+
+    let result = '';
+    const addBreak = () => {
+      if (result && !result.endsWith('\n')) result += '\n';
+    };
+
+    const walk = (node, isRoot = false) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        result += node.nodeValue || '';
+        return;
+      }
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (!isRoot && shouldDropOriginalNode(node)) return;
+
+      if (node.tagName === 'BR') {
+        addBreak();
+        return;
+      }
+
+      const isBlock = blockTags.has(node.tagName);
+      if (isBlock) addBreak();
+      [...node.childNodes].forEach((child) => walk(child, false));
+      if (isBlock) addBreak();
+    };
+
+    walk(root, true);
+    return result.replace(/\r/g, '');
+  }
+
+  function getContentSource(post) {
+    const selectors = [
+      '.a-content-wrap',
+      '.a-content',
+      '.article-content',
+      'td.a-content',
+      'pre',
+      'td p',
+    ];
+
+    const candidates = unique(
+      selectors.flatMap((selector) => [...post.querySelectorAll(selector)])
+    ).filter((node) => !node.closest(`#${APP_ID}`));
+
+    if (!candidates.length) return null;
+
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const candidate of candidates) {
+      const raw = visibleSourceText(candidate);
+      if (!raw.trim()) continue;
+
+      let score = 0;
+      const length = raw.length;
+      const nestedContentCount = candidate.querySelectorAll(
+        '.a-content-wrap, .a-content, .article-content, td.a-content'
+      ).length;
+
+      if (/发信人\s*[：:]/i.test(raw)) score += 110;
+      if (/标\s*题\s*[：:]/i.test(raw)) score += 45;
+      if (/发信站\s*[：:]/i.test(raw)) score += 75;
+      if (/※\s*来源\s*[：:]/i.test(raw)) score += 24;
+      if (candidate.matches('.a-content-wrap')) score += 36;
+      if (candidate.matches('pre')) score += 18;
+
+      // 含有精彩回复聚合区的上层容器通常不是实际单楼正文。
+      if (/精彩回复/.test(raw) && /第\s*\d+\s*楼/.test(raw)) score -= 150;
+      if (nestedContentCount > 1) score -= nestedContentCount * 28;
+      if (length > 12000) score -= 80;
+      if (length < 8) score -= 100;
+
+      // 在得分相近时优先更深、更聚焦的节点。
+      let nodeDepth = 0;
+      let current = candidate;
+      while (current && current !== post) {
+        nodeDepth += 1;
+        current = current.parentElement;
+      }
+      score += Math.min(nodeDepth, 12) * 2;
+
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+
+    return best || candidates[0];
+  }
+
+  function findHeaderField(source, labelPattern, rightBoundaryPatterns = []) {
+    const label = labelPattern.exec(source);
+    if (!label) return '';
+
+    const startIndex = label.index + label[0].length;
+    const rest = source.slice(startIndex);
+    let endIndex = rest.length;
+
+    for (const pattern of rightBoundaryPatterns) {
+      const match = pattern.exec(rest);
+      if (match && match.index < endIndex) endIndex = match.index;
+    }
+
+    return rest.slice(0, endIndex).trim();
+  }
+
+  function parseBbsHeader(raw) {
+    const source = String(raw || '').replace(/\r/g, '');
+
+    const senderId = findHeaderField(
+      source,
+      /发信人\s*[：:]\s*/i,
+      [
+        /\n\s*信区\s*[：:]/i,
+        /信区\s*[：:]/i,
+        /\n\s*标\s*题\s*[：:]/i,
+        /标\s*题\s*[：:]/i,
+        /\n\s*发信站\s*[：:]/i,
+        /发信站\s*[：:]/i,
+      ],
+    ).match(/^([^\s(，,]+)/)?.[1] || '';
+
+    const board = findHeaderField(
+      source,
+      /信区\s*[：:]\s*/i,
+      [
+        /\n\s*标\s*题\s*[：:]/i,
+        /标\s*题\s*[：:]/i,
+        /\n\s*发信站\s*[：:]/i,
+        /发信站\s*[：:]/i,
+      ],
+    ).match(/^([^\s，,]+)/)?.[1] || '';
+
+    // 标题只允许位于明确的“标 题:”和后续“发信站:”之间。
+    // 只出现标题标签、但没有发信站右边界时直接放弃该候选。
+    const titleLabel = /标\s*题\s*[：:]\s*/i.exec(source);
+    let titleRaw = '';
+
+    if (titleLabel) {
+      const afterTitle = source.slice(
+        titleLabel.index + titleLabel[0].length,
+      );
+      const stationBoundary = /(?:\n\s*)?发信站\s*[：:]/i.exec(afterTitle);
+
+      if (stationBoundary) {
+        titleRaw = afterTitle.slice(0, stationBoundary.index).trim();
+      }
+    }
+
+    const station = findHeaderField(
+      source,
+      /发信站\s*[：:]\s*/i,
+      [
+        /\n\s*\n/,
+        /\n\s*--\s*(?:\n|$)/,
+      ],
+    ).split('\n')[0].trim();
+
+    const timeMatch = station.match(/\(([^)]+)\)/);
+
+    return {
+      senderId: senderId.trim(),
+      board: board.trim(),
+      title: normalizeHeaderTitle(titleRaw),
+      station,
+      time: timeMatch?.[1]?.trim() || '',
+    };
+  }
+
+  function normalizeHeaderTitle(value) {
+    return String(value || '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^Re\s*:\s*/i, '')
+      .replace(
+        /\s*(?:发信站|发信人|信区|作者)\s*[：:]?[\s\S]*$/i,
+        '',
+      )
+      .trim();
+  }
+
+  function compactBbsTime(value) {
+    if (!value) return '';
+
+    const match = value.match(
+      /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}:\d{2})(?::\d{2})?\s+(\d{4})/i,
+    );
+
+    if (!match) return value;
+
+    const months = {
+      Jan: '01', Feb: '02', Mar: '03', Apr: '04',
+      May: '05', Jun: '06', Jul: '07', Aug: '08',
+      Sep: '09', Oct: '10', Nov: '11', Dec: '12',
+    };
+
+    const month = months[
+      match[1][0].toUpperCase() + match[1].slice(1, 3).toLowerCase()
+    ] || match[1];
+
+    const day = match[2].padStart(2, '0');
+    const year = match[4];
+    const currentYear = String(new Date().getFullYear());
+
+    return year === currentYear
+      ? `${month}-${day} ${match[3]}`
+      : `${year}-${month}-${day} ${match[3]}`;
+  }
+
+  function getVisibleAuthor(post) {
+    const candidate = post.querySelector(
+      '.u-name a, .u-name, .a-user-name, a[href*="/user/query/"], a[href*="user/query"]'
+    );
+    return nodeText(candidate);
+  }
+
+  function getAuthorLink(post) {
+    return post.querySelector(
+      '.u-name a, .a-user-name a, a[href*="/user/query/"], a[href*="user/query"]'
+    )?.href || '';
+  }
+
+  function isAnonymousName(name) {
+    return !name || /匿名|anonymous/i.test(name);
+  }
+
+  function shortAnonymousId(senderId) {
+    if (!senderId) return '';
+    const hash = senderId.match(/#([^#\s]+)$/);
+    return hash ? `#${hash[1]}` : senderId;
+  }
+
+  function getAuthorInfo(post, header) {
+    const visible = getVisibleAuthor(post);
+    const authorLink = getAuthorLink(post);
+    const anonymous = isAnonymousName(visible);
+    const displayName = anonymous ? '匿名用户' : (visible || header.senderId || '未知用户');
+    const alias = anonymous ? shortAnonymousId(header.senderId) : '';
+    const key = header.senderId || authorLink || visible || `anonymous:${alias || 'unknown'}`;
+
+    return {
+      displayName,
+      alias,
+      key,
+      link: authorLink,
+      anonymous,
+    };
+  }
+
+  function getAvatar(post, author) {
+    const avatar = document.createElement('div');
+    avatar.className = 'bcv-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+
+    const imageCandidate = findAvatarImage(post);
+
+    if (imageCandidate) {
+      const image = document.createElement('img');
+      const source = (
+        imageCandidate.currentSrc ||
+        imageCandidate.getAttribute('data-src') ||
+        imageCandidate.getAttribute('data-original') ||
+        imageCandidate.src
+      );
+
+      image.src = source;
+
+      if (imageCandidate.srcset) {
+        image.srcset = imageCandidate.srcset;
+      }
+
+      if (imageCandidate.sizes) {
+        image.sizes = imageCandidate.sizes;
+      }
+
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      avatar.appendChild(image);
+
+      return avatar;
+    }
+
+    const background = findAvatarBackground(post);
+
+    if (background) {
+      const image = document.createElement('span');
+      image.className = 'bcv-avatar-image';
+      image.style.backgroundImage = background;
+      avatar.appendChild(image);
+
+      return avatar;
+    }
+
+    avatar.classList.add('bcv-avatar-fallback');
+    avatar.innerHTML = `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="currentColor" d="M12 12a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5Zm0 2c-4.36 0-7.5 2.23-7.5 5.25 0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25C19.5 16.23 16.36 14 12 14Z"/>
+      </svg>
+    `;
+
+    if (author.anonymous) {
+      avatar.title = '匿名用户';
+    }
+
+    return avatar;
+  }
+
+  function findAvatarImage(post) {
+    const preferredSelectors = [
+      '.a-left .u-img img',
+      '.a-left .userface img',
+      '.a-left .avatar img',
+      '.a-left [class*="avatar"] img',
+      '.a-left [class*="face"] img',
+      '.a-user .u-img img',
+      '.a-user .userface img',
+      '.a-user .avatar img',
+      '.u-info .avatar img',
+      '.u-info .userface img',
+      'img.userface',
+      'img.avatar',
+      'img[class*="avatar"]',
+      'img[class*="userface"]',
+      'img[src*="/face/"]',
+      'img[src*="userface"]',
+      'img[src*="avatar"]',
+      '.a-left img',
+      '.a-user img',
+      '.u-info img',
+      'td.a-left img',
+    ];
+
+    const candidates = unique(
+      preferredSelectors.flatMap((selector) => [
+        ...post.querySelectorAll(selector),
+      ]),
+    );
+
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const image of candidates) {
+      const score = scoreAvatarImage(image, post);
+
+      if (score > bestScore) {
+        best = image;
+        bestScore = score;
+      }
+    }
+
+    return bestScore >= 30 ? best : null;
+  }
+
+  function scoreAvatarImage(image, post) {
+    const source = (
+      image.currentSrc ||
+      image.getAttribute('data-src') ||
+      image.getAttribute('data-original') ||
+      image.src ||
+      image.getAttribute('src') ||
+      ''
+    ).toLowerCase();
+
+    const descriptor = [
+      image.className,
+      image.id,
+      image.alt,
+      image.title,
+      image.parentElement?.className,
+      image.parentElement?.id,
+    ].join(' ').toLowerCase();
+
+    const width = Number(
+      image.naturalWidth ||
+      image.getAttribute('width') ||
+      image.clientWidth ||
+      0
+    );
+
+    const height = Number(
+      image.naturalHeight ||
+      image.getAttribute('height') ||
+      image.clientHeight ||
+      0
+    );
+
+    let score = 0;
+
+    if (/avatar|userface|portrait|head(?:pic|shot)?|头像/.test(descriptor)) score += 85;
+    if (/avatar|userface|portrait|face\/|head(?:pic|shot)?/.test(source)) score += 60;
+    if (image.closest('.a-left, .a-user, .u-info, [class*="user-info"]')) score += 24;
+    if (width >= 30 && height >= 30) score += 18;
+    if (width >= 48 && height >= 48) score += 8;
+    if (Math.abs(width - height) <= Math.max(width, height) * .35) score += 8;
+
+    if (/icon|emoji|emot|smile|face\/em|grade|level|medal|star|gender|male|female|online|offline|logo|badge|rank|arrow|reply|quote/.test(`${source} ${descriptor}`)) {
+      score -= 120;
+    }
+
+    if ((width > 0 && width <= 22) || (height > 0 && height <= 22)) score -= 70;
+    if (!source || source.startsWith('data:image/gif;base64,r0lgodlhaqab')) score -= 100;
+    if (image.closest('.a-content-wrap, .a-content, .article-content')) score -= 100;
+    if (!post.contains(image)) score -= 100;
+
+    return score;
+  }
+
+  function findAvatarBackground(post) {
+    const candidates = post.querySelectorAll(
+      [
+        '.a-left .u-img',
+        '.a-left .userface',
+        '.a-left .avatar',
+        '.a-left [class*="avatar"]',
+        '.a-left [class*="userface"]',
+        '.a-user .u-img',
+        '.a-user .userface',
+        '.a-user .avatar',
+        '.u-info .avatar',
+        '.u-info .userface',
+      ].join(','),
+    );
+
+    for (const node of candidates) {
+      const inline = node.style?.backgroundImage;
+      const computed = getComputedStyle(node).backgroundImage;
+      const value = inline && inline !== 'none' ? inline : computed;
+
+      if (
+        value &&
+        value !== 'none' &&
+        /url\(/i.test(value) &&
+        !/icon|emoji|grade|level|medal|star|logo|badge/i.test(value)
+      ) {
+        return value;
+      }
+    }
+
+    return '';
+  }
+
+  function cloneContent(source) {
+    const clone = cloneVisibleContent(source);
+    clone.removeAttribute?.('id');
+    clone.querySelectorAll?.('[id]').forEach((node) => node.removeAttribute('id'));
+
+    clone.querySelectorAll?.(
+      'script, style, link[rel="stylesheet"], template, noscript, form, input, textarea, select, button'
+    ).forEach((node) => node.remove());
+
+    // 删除被正文容器一并包进来的旧版操作区、投票区和推荐回复区。
+    clone.querySelectorAll?.([
+      '.a-reply', '.a-func', '.a-action', '.a-control', '.a-operate',
+      '.a-share', '.a-vote', '.a-score', '.a-best', '.a-recommend',
+      '.recommend', '.hot-reply', '.best-reply', '[class*="recommend-reply"]',
+      '[class*="featured"]', '[class*="best-repl"]', '[class*="hot-repl"]',
+    ].join(','))?.forEach((node) => node.remove());
+
+    removeFeaturedReplyBlock(clone);
+    stripLeadingBbsHeader(clone);
+    stripTrailingSource(clone);
+    sanitizeLegacyLayout(clone);
+    trimEmptyEdges(clone);
+
+    clone.className = 'bcv-content';
+    enhanceQuotes(clone);
+    return clone;
+  }
+
+  /**
+   * 只复制原页面中实际参与布局的正文节点。
+   * 论坛同时保留桌面版、移动版、摘要及精彩回复副本；这些节点原本
+   * 依赖祖先选择器 display:none，脱离原结构后会错误显示。
+   */
+  function cloneVisibleContent(source) {
+    if (!source) return document.createElement('div');
+
+    const clone = source.cloneNode(true);
+    const originals = [source, ...source.querySelectorAll('*')];
+    const copies = [clone, ...clone.querySelectorAll('*')];
+    const removals = [];
+
+    for (let index = 1; index < originals.length; index += 1) {
+      const original = originals[index];
+      const copy = copies[index];
+      if (!copy) continue;
+
+      if (shouldDropOriginalNode(original)) {
+        removals.push(copy);
+      }
+    }
+
+    // 从深层开始删除，避免父节点删除后再操作其子节点。
+    removals.reverse().forEach((node) => node.remove());
+    return clone;
+  }
+
+  function shouldDropOriginalNode(node) {
+    if (!(node instanceof Element)) return false;
+    if (node.hidden) return true;
+    if (node.getAttribute('aria-hidden') === 'true') return true;
+    if (node.matches('script, style, template, noscript, input[type="hidden"]')) return true;
+
+    const inlineDisplay = node.style?.display;
+    if (inlineDisplay === 'none') return true;
+
+    try {
+      const style = getComputedStyle(node);
+      // visibility 被首屏预隐藏规则继承，因此这里只判断 display/content-visibility。
+      if (style.display === 'none' || style.contentVisibility === 'hidden') return true;
+    } catch {
+      // DOM 尚未完成挂载时保留节点，交给后续文本边界清洗。
+    }
+
+    return false;
+  }
+
+  function sanitizeLegacyLayout(root) {
+    root.querySelectorAll('*').forEach((node) => {
+      if (!(node instanceof HTMLElement || node instanceof SVGElement)) return;
+
+      node.removeAttribute('width');
+      node.removeAttribute('height');
+      node.removeAttribute('align');
+
+      const style = node.style;
+      if (!style) return;
+
+      const unsafe = [
+        'width', 'min-width', 'max-width',
+        'height', 'min-height',
+        'position', 'left', 'right', 'top', 'bottom',
+        'transform', 'translate',
+        'float', 'clear',
+        'margin-left', 'margin-right',
+      ];
+
+      unsafe.forEach((property) => style.removeProperty(property));
+
+      if (!style.cssText.trim()) {
+        node.removeAttribute('style');
+      }
+    });
+  }
+
+  function removeFeaturedReplyBlock(root) {
+    const candidates = [...root.querySelectorAll('section, div, table, ul')]
+      .sort((a, b) => depth(b) - depth(a));
+
+    for (const node of candidates) {
+      const value = nodeText(node);
+      if (
+        value.length < 2500 &&
+        /^精彩回复/.test(value) &&
+        /(收起|展开)/.test(value) &&
+        /第\s*\d+\s*楼/.test(value)
+      ) {
+        node.remove();
+      }
+    }
+  }
+
+  function depth(node) {
+    let count = 0;
+    let current = node;
+    while (current?.parentElement) {
+      count += 1;
+      current = current.parentElement;
+    }
+    return count;
+  }
+
+  function buildTextMap(root) {
+    const blockTags = new Set([
+      'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DIV', 'DL', 'FIELDSET',
+      'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4',
+      'H5', 'H6', 'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE',
+      'SECTION', 'TABLE', 'TR', 'UL',
+    ]);
+
+    let value = '';
+    const points = [];
+
+    const addNewline = () => {
+      if (!value.endsWith('\n')) {
+        value += '\n';
+        points.push(null);
+      }
+    };
+
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const textValue = node.nodeValue || '';
+        for (let index = 0; index < textValue.length; index += 1) {
+          value += textValue[index];
+          points.push({ node, offset: index });
+        }
+        return;
+      }
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName;
+
+      if (tag === 'BR') {
+        addNewline();
+        return;
+      }
+
+      const isBlock = blockTags.has(tag);
+      if (isBlock && value && !value.endsWith('\n')) addNewline();
+      [...node.childNodes].forEach(walk);
+      if (isBlock && !value.endsWith('\n')) addNewline();
+    };
+
+    [...root.childNodes].forEach(walk);
+    return { value, points };
+  }
+
+  function deleteMappedRange(root, map, start, end) {
+    let startPoint = null;
+    let endPoint = null;
+
+    for (let index = Math.max(0, start); index < map.points.length; index += 1) {
+      if (map.points[index]) {
+        startPoint = map.points[index];
+        break;
+      }
+    }
+
+    for (let index = Math.min(end - 1, map.points.length - 1); index >= 0; index -= 1) {
+      if (map.points[index]) {
+        endPoint = map.points[index];
+        break;
+      }
+    }
+
+    if (!endPoint) return false;
+
+    const range = document.createRange();
+    if (startPoint) range.setStart(startPoint.node, startPoint.offset);
+    else range.setStart(root, 0);
+    range.setEnd(endPoint.node, endPoint.offset + 1);
+    range.deleteContents();
+    return true;
+  }
+
+  function stripLeadingBbsHeader(root) {
+    const map = buildTextMap(root);
+    const text = map.value;
+    const headerStart = text.search(/发信人\s*[：:]/i);
+    if (headerStart < 0) return;
+
+    const tail = text.slice(headerStart);
+    const titleMatch = tail.match(/标\s*题\s*[：:]/i);
+    const stationMatch = tail.match(/发信站\s*[：:]/i);
+
+    if (!titleMatch || !stationMatch) return;
+    if (titleMatch.index > 320 || stationMatch.index > 620) return;
+    if (stationMatch.index <= titleMatch.index) return;
+
+    let headerEnd = -1;
+    const stationTail = tail.slice(stationMatch.index);
+
+    // 标准站内头通常以“), 站内”结束，即使原 DOM 没有换行也能识别。
+    const stationLine = stationTail.match(
+      /^发信站\s*[：:][\s\S]{0,320}?(?:站内|\)\s*)(?:\s*\n+|\s{2,}|$)/i
+    );
+
+    if (stationLine) {
+      headerEnd = headerStart + stationMatch.index + stationLine[0].length;
+    } else {
+      const newline = text.indexOf('\n', headerStart + stationMatch.index);
+      if (newline >= 0) headerEnd = newline + 1;
+    }
+
+    if (headerEnd < 0) return;
+
+    const prefix = text.slice(0, headerStart);
+    const prefixLooksDuplicated = (
+      headerStart <= 520 ||
+      /精彩回复|※\s*来源|第\s*\d+\s*楼\s*赞|收起\s*[▲△]/.test(prefix)
+    );
+
+    if (!prefixLooksDuplicated) return;
+    deleteMappedRange(root, map, 0, headerEnd);
+  }
+
+  function stripTrailingSource(root) {
+    const map = buildTextMap(root);
+    // 必须从“--”本身开始删除；若从前一个换行开始，文本映射会跨过
+    // 不产生字符的图片/视频节点，误删紧邻来源尾注的媒体内容。
+    const match = map.value.match(/--\s*\n\s*※\s*来源[：:][\s\S]{0,500}$/i);
+    if (!match || match.index === undefined) return;
+    deleteMappedRange(root, map, match.index, map.value.length);
+  }
+
+  function trimEmptyEdges(root) {
+    const removable = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return !(node.nodeValue || '').trim();
+      if (node.nodeType !== Node.ELEMENT_NODE) return false;
+      if (node.tagName === 'BR') return true;
+      return !nodeText(node) && !node.querySelector('img, video, iframe, audio, object');
+    };
+
+    while (root.firstChild && removable(root.firstChild)) root.firstChild.remove();
+    while (root.lastChild && removable(root.lastChild)) root.lastChild.remove();
+  }
+
+  function enhanceQuotes(content) {
+    content.querySelectorAll('blockquote').forEach((quote) => {
+      if (nodeText(quote).length > 100) quote.classList.add('bcv-long-quote');
+    });
+
+    content.querySelectorAll('font, pre').forEach((node) => {
+      const value = nodeText(node);
+      if (/在\s*.+\s*的大作中提到|原文由|引用/i.test(value)) {
+        node.classList.add('bcv-detected-quote');
+        if (value.length > 100) node.classList.add('bcv-long-quote');
+      }
+    });
+  }
+
+  function getExplicitFloor(post) {
+    const candidates = unique([
+      post.querySelector('.a-pos'),
+      post.querySelector('.a-floor'),
+      post.querySelector('.floor'),
+      post.querySelector('[class*="floor"]'),
+      post.querySelector('a[name^="a"]'),
+    ]);
+
+    for (const node of candidates) {
+      const value = `${nodeText(node)} ${node?.getAttribute?.('name') || ''}`;
+      const match = value.match(/第?\s*(\d+)\s*楼/i);
+      if (match) return Number(match[1]);
+
+      const anchor = value.match(/(?:^|\D)a(?:rticle)?(\d+)(?:\D|$)/i);
+      if (anchor) return Number(anchor[1]);
+    }
+
+    return 0;
+  }
+
+  function getPageNumber() {
+    try {
+      const direct = new URL(location.href).searchParams.get('p');
+      if (direct && /^\d+$/.test(direct)) return Math.max(1, Number(direct));
+    } catch {
+      // 忽略 URL 解析失败。
+    }
+
+    const query = location.hash.split('?')[1];
+    if (query) {
+      const value = new URLSearchParams(query).get('p');
+      if (value && /^\d+$/.test(value)) return Math.max(1, Number(value));
+    }
+
+    return 1;
+  }
+
+  function getFloor(post, index) {
+    const explicit = getExplicitFloor(post);
+    if (explicit) return explicit === 1 ? '楼主' : `${explicit} 楼`;
+
+    const estimated = (getPageNumber() - 1) * 10 + index + 1;
+    return estimated === 1 ? '楼主' : `${estimated} 楼`;
+  }
+
+  function getActions(post) {
+    const links = unique([
+      ...post.querySelectorAll('.a-reply a, li.a-reply a'),
+      ...post.querySelectorAll('.a-func a, .a-action a, .a-control a, .a-operate a'),
+      ...post.querySelectorAll('a[href*="/reply"], a[href*="/post"]'),
+    ]);
+
+    const seen = new Set();
+    const result = [];
+
+    for (const source of links) {
+      const label = normalizeActionLabel(nodeText(source), source.href);
+      const key = `${source.href}|${label}`;
+      if (!source.href || !label || seen.has(key)) continue;
+      seen.add(key);
+
+      const link = document.createElement('a');
+      link.className = 'bcv-action';
+      link.href = source.href;
+      link.target = source.target || '_self';
+      link.rel = source.rel || '';
+      link.textContent = label;
+      result.push(link);
+
+      if (result.length >= 4) break;
+    }
+
+    return result;
+  }
+
+  function normalizeActionLabel(label, href) {
+    const source = `${label} ${href}`;
+    if (/reply|回复|回帖/i.test(source)) return '↩ 回复';
+    if (/edit|编辑/i.test(source)) return '编辑';
+    if (/delete|删除/i.test(source)) return '删除';
+    if (/mail|私信|站内信/i.test(source)) return '私信';
+    if (/赞|like|support/i.test(source)) return label || '赞';
+    if (/踩|oppose/i.test(source)) return label || '踩';
+    if (/转载|转寄|搜索|推荐|只看此ID|模版/i.test(label)) return '';
+    return label && label.length <= 12 ? label : '';
+  }
+
+  function cleanThreadTitle(value) {
+    return String(value || '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/^\s*Re\s*:\s*/i, '')
+      .replace(/^文章主题\s*[：:]?\s*/i, '')
+      .replace(/\s*[-–—|]\s*北邮人论坛.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function isDateLikeTitle(value) {
+    const title = cleanThreadTitle(value);
+    if (!title) return false;
+
+    return [
+      /^(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])$/,
+      /^(?:19|20)\d{2}年(?:0?[1-9]|1[0-2])月(?:0?[1-9]|[12]\d|3[01])日$/,
+      /^(?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/,
+      /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Z][a-z]{2}\s+\d{1,2}.*\d{4}$/i,
+      /^\d{1,2}:\d{2}(?::\d{2})?$/,
+    ].some((pattern) => pattern.test(title));
+  }
+
+  function isMetadataLikeTitle(value) {
+    const title = cleanThreadTitle(value);
+    if (!title) return true;
+
+    const timeTokens = title.match(
+      /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?=\s|$)/g,
+    ) || [];
+
+    if (/^(?:作者|发信人|发信站|信区|楼主|回复时间)\s*[：:]?/i.test(title)) {
+      return true;
+    }
+
+    if (
+      /(?:^|\s)作者\s*[：:]?\s*[A-Za-z0-9_.@#-]+/i.test(title) ||
+      (/IWhisper#\d+/i.test(title) && timeTokens.length > 0)
+    ) {
+      return true;
+    }
+
+    if (
+      /^\d{1,2}:\d{2}(?::\d{2})?(?:\s+作者\b[\s\S]*)?$/i.test(title) ||
+      timeTokens.length >= 2
+    ) {
+      return true;
+    }
+
+    if (
+      /(?:发信人|发信站|信区)\s*[：:]/i.test(title) ||
+      /第\s*\d+\s*楼|赞\s*\(\d+\)|踩\s*\(\d+\)/i.test(title)
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function isValidThreadTitle(value) {
+    const title = cleanThreadTitle(value);
+
+    if (!title || title.length < 2 || title.length > 180) return false;
+    if (isDateLikeTitle(title) || isMetadataLikeTitle(title)) return false;
+    if (/^\d+$/.test(title)) return false;
+    if (/^[\d\s:：#_.@/\\-]+$/.test(title)) return false;
+    if (/^(?:阅读文章|帖子详情|文章列表|全部评论|精彩回复|分页|上一页|下一页)$/i.test(title)) return false;
+    if (/^(?:贴数|文章数)\s*[：:]?\s*\d+/i.test(title)) return false;
+    if (/^北邮人论坛(?:\s*[>›»]+.*)?$/i.test(title)) return false;
+
+    return true;
+  }
+
+  function cutArticleThemeText(value) {
+    const source = String(value || '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\r/g, '');
+
+    const label = source.match(/文章主题\s*[：:]\s*/i);
+    if (!label) return '';
+
+    const after = source.slice((label.index || 0) + label[0].length);
+    const boundary = after.search(
+      /(?:\n|\s{2,})(?=(?:评论区视图|贴数\s*[：:]|文章数\s*[：:]|分页\s*[：:]|新话题|模版发文|快捷回复|分享到|发信人\s*[：:]|发信站\s*[：:]|作者\s+[A-Za-z0-9_.@#-]+|\d{1,2}:\d{2}(?::\d{2})?\s+作者)\b)/i,
+    );
+
+    const candidate = boundary >= 0
+      ? after.slice(0, boundary)
+      : after.replace(
+        /\s*(?:评论区视图|贴数\s*[：:]|文章数\s*[：:]|分页\s*[：:]|新话题|模版发文|快捷回复|分享到)[\s\S]*$/i,
+        '',
+      );
+
+    return cleanThreadTitle(candidate);
+  }
+
+  function extractLabelledPageTitle(root = document) {
+    const scope = root instanceof Element || root instanceof Document
+      ? root
+      : document;
+
+    const walker = document.createTreeWalker(
+      scope,
+      NodeFilter.SHOW_TEXT,
+    );
+
+    let node;
+    let inspected = 0;
+
+    while ((node = walker.nextNode()) && inspected < 3500) {
+      inspected += 1;
+
+      if (!/文章主题\s*[：:]/.test(node.nodeValue || '')) continue;
+
+      const containers = unique([
+        node.parentElement,
+        node.parentElement?.parentElement,
+        node.parentElement?.closest?.('td, th, tr, div, p, header'),
+      ]);
+
+      for (const container of containers) {
+        if (!container) continue;
+
+        const direct = cutArticleThemeText(
+          visibleSourceText(container),
+        );
+
+        if (isValidThreadTitle(direct)) return direct;
+
+        let sibling = node.parentElement?.nextElementSibling;
+        let hops = 0;
+
+        while (sibling && hops < 4) {
+          const candidate = cleanThreadTitle(nodeText(sibling));
+
+          if (isValidThreadTitle(candidate)) return candidate;
+          if (/评论区视图|贴数|分页|作者|发信站/i.test(candidate)) break;
+
+          sibling = sibling.nextElementSibling;
+          hops += 1;
+        }
+      }
+    }
+
+    return '';
+  }
+
+  function titleFromDocumentElement() {
+    const meta = document.querySelector('meta[property="og:title"]');
+    const metaTitle = cleanThreadTitle(meta?.content || '');
+
+    if (isValidThreadTitle(metaTitle)) return metaTitle;
+
+    const pageTitle = cleanThreadTitle(document.title)
+      .replace(
+        /\s*[-–—|_]\s*(?:北邮人论坛|BYR(?:\s*BBS)?)[\s\S]*$/i,
+        '',
+      )
+      .trim();
+
+    return isValidThreadTitle(pageTitle) ? pageTitle : '';
+  }
+
+  function findDocumentTitle(post, headerTitle = '') {
+    const candidates = [
+      headerTitle,
+      post ? parseBbsHeader(visibleSourceText(post)).title : '',
+      post ? extractLabelledPageTitle(post) : '',
+      extractLabelledPageTitle(document),
+      titleFromDocumentElement(),
+    ];
+
+    for (const candidate of candidates) {
+      const title = cleanThreadTitle(candidate);
+      if (isValidThreadTitle(title)) return title;
+    }
+
+    return '未命名主题';
+  }
+
+  function parsePost(post, index) {
+    const source = getContentSource(post);
+    if (!source) return null;
+
+    const raw = visibleSourceText(source);
+    const header = parseBbsHeader(raw);
+    const author = getAuthorInfo(post, header);
+    const content = cloneContent(source);
+    const compactText = nodeText(content);
+
+    if (!compactText && !content.querySelector('img, video, iframe')) return null;
+
+    return {
+      source: post,
+      index,
+      header,
+      author,
+      avatar: getAvatar(post, author),
+      content,
+      time: compactBbsTime(header.time),
+      rawTime: header.time,
+      floor: getFloor(post, index),
+      actions: getActions(post),
+      fingerprint: `${author.key}|${header.time}|${compactText.slice(0, 240)}`,
+    };
+  }
+
+  function dedupePosts(posts) {
+    const seen = new Set();
+    return posts.filter((post) => {
+      if (!post || seen.has(post.fingerprint)) return false;
+      seen.add(post.fingerprint);
+      return true;
+    });
+  }
+
+  function makeAuthorBlock(postData, owner) {
+    const main = document.createElement('div');
+    main.className = 'bcv-author-main';
+
+    const line = document.createElement('div');
+    line.className = 'bcv-author-line';
+
+    let name;
+    if (postData.author.link) {
+      name = document.createElement('a');
+      name.href = postData.author.link;
+    } else {
+      name = document.createElement('span');
+    }
+    name.className = 'bcv-author-name';
+    name.textContent = postData.author.displayName;
+    line.appendChild(name);
+
+    if (postData.author.alias) {
+      const alias = document.createElement('span');
+      alias.className = 'bcv-anon-id';
+      alias.textContent = postData.author.alias;
+      line.appendChild(alias);
+    }
+
+    if (owner) {
+      const badge = document.createElement('span');
+      badge.className = 'bcv-owner-badge';
+      badge.textContent = '楼主';
+      line.appendChild(badge);
+    }
+
+    main.appendChild(line);
+    return main;
+  }
+
+  function makeThread(postData, titleValue) {
+    const card = document.createElement('article');
+    card.className = 'bcv-thread';
+
+    const title = document.createElement('h1');
+    title.className = 'bcv-thread-title';
+    title.textContent = titleValue;
+
+    const row = document.createElement('div');
+    row.className = 'bcv-author-row';
+    row.appendChild(postData.avatar);
+
+    const author = makeAuthorBlock(postData, true);
+    const meta = document.createElement('div');
+    meta.className = 'bcv-meta';
+    meta.textContent = [postData.time, postData.header.board].filter(Boolean).join(' · ') || '主题发起人';
+    if (postData.rawTime) meta.title = postData.rawTime;
+    author.appendChild(meta);
+    row.appendChild(author);
+
+    card.append(title, row, postData.content);
+
+    if (postData.actions.length) {
+      const actions = document.createElement('div');
+      actions.className = 'bcv-actions';
+      actions.append(...postData.actions);
+      card.appendChild(actions);
+    }
+
+    return card;
+  }
+
+  function makeComment(postData) {
+    const card = document.createElement('article');
+    card.className = 'bcv-comment';
+    card.dataset.authorKey = postData.author.key;
+
+    card.appendChild(postData.avatar);
+
+    const main = document.createElement('div');
+    main.className = 'bcv-comment-main';
+
+    const head = document.createElement('div');
+    head.className = 'bcv-comment-head';
+
+    const owner = postData.author.key === state.ownerKey;
+    head.appendChild(makeAuthorBlock(postData, owner));
+
+    if (postData.time) {
+      const time = document.createElement('span');
+      time.className = 'bcv-comment-time';
+      time.textContent = `· ${postData.time}`;
+      if (postData.rawTime) time.title = postData.rawTime;
+      head.appendChild(time);
+    }
+
+    const floor = document.createElement('span');
+    floor.className = 'bcv-floor';
+    floor.textContent = postData.floor;
+    head.appendChild(floor);
+
+    main.append(head, postData.content);
+
+    if (postData.actions.length) {
+      const actions = document.createElement('div');
+      actions.className = 'bcv-actions';
+      actions.append(...postData.actions);
+      main.appendChild(actions);
+    }
+
+    card.appendChild(main);
+    return card;
+  }
+
+  function makeToolbar(commentCount) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'bcv-toolbar';
+
+    const title = document.createElement('div');
+    title.className = 'bcv-toolbar-title';
+    title.textContent = '评论区';
+
+    const count = document.createElement('span');
+    count.className = 'bcv-toolbar-count';
+    count.textContent = `${commentCount} 条回复`;
+    title.appendChild(count);
+
+    const ownerButton = makeButton(
+      state.onlyOwner ? '查看全部' : '只看楼主',
+      state.onlyOwner,
+      () => {
+        state.onlyOwner = !state.onlyOwner;
+        ownerButton.textContent = state.onlyOwner ? '查看全部' : '只看楼主';
+        ownerButton.setAttribute('aria-pressed', String(state.onlyOwner));
+        filterComments();
+      }
+    );
+
+    const quoteButton = makeButton(
+      state.collapseQuotes ? '展开引用' : '折叠引用',
+      state.collapseQuotes,
+      () => {
+        state.collapseQuotes = !state.collapseQuotes;
+        setPref(PREF.quotes, state.collapseQuotes);
+        applyRootState();
+        quoteButton.textContent = state.collapseQuotes ? '展开引用' : '折叠引用';
+        quoteButton.setAttribute('aria-pressed', String(state.collapseQuotes));
+      }
+    );
+
+    const themeButton = makeButton(
+      resolvedTheme() === 'dark' ? '浅色' : '深色',
+      false,
+      () => {
+        state.theme = resolvedTheme() === 'dark' ? 'light' : 'dark';
+        setPref(PREF.theme, state.theme);
+        applyRootState();
+        themeButton.textContent = resolvedTheme() === 'dark' ? '浅色' : '深色';
+      }
+    );
+
+    const originalButton = makeButton('临时原版', false, showTemporaryOriginal);
+    toolbar.append(title, ownerButton, quoteButton, themeButton, originalButton);
+    return toolbar;
+  }
+
+  function makeButton(label, pressed, handler) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bcv-button';
+    button.textContent = label;
+    button.setAttribute('aria-pressed', String(Boolean(pressed)));
+    button.addEventListener('click', handler);
+    return button;
+  }
+
+  function findReplyTarget() {
+    const selectors = [
+      'form[action*="post"] textarea',
+      'form[action*="reply"] textarea',
+      'textarea[name="content"]',
+      'textarea[name="body"]',
+      'textarea',
+    ];
+
+    for (const selector of selectors) {
+      const target = document.querySelector(selector);
+      if (target && !target.closest(`#${APP_ID}`)) return target;
+    }
+
+    return null;
+  }
+
+  function labelTextForControl(control) {
+    const pieces = [];
+    const form = control.form || control.closest('form');
+
+    if (control.id) {
+      const escapedId = window.CSS?.escape
+        ? window.CSS.escape(control.id)
+        : control.id.replace(/["\\]/g, '\\$&');
+
+      const explicit = (form || document).querySelector(
+        `label[for="${escapedId}"]`,
+      );
+      if (explicit) pieces.push(nodeText(explicit));
+    }
+
+    const wrapped = control.closest('label');
+    if (wrapped) pieces.push(nodeText(wrapped));
+
+    if (control.parentElement) {
+      pieces.push(nodeText(control.parentElement));
+    }
+
+    pieces.push(
+      control.name || '',
+      control.id || '',
+      control.className || '',
+      control.value || '',
+      control.title || '',
+      control.getAttribute('aria-label') || '',
+    );
+
+    return pieces.join(' ');
+  }
+
+  function findNativeAnonymousControl(target) {
+    const form = target?.form || target?.closest('form');
+    const scopes = unique([
+      form,
+      target?.closest('.b-content, #main, #body, .main'),
+      document,
+    ]);
+
+    let best = null;
+    let bestScore = 0;
+
+    for (const scope of scopes) {
+      if (!scope?.querySelectorAll) continue;
+
+      const controls = [
+        ...scope.querySelectorAll(
+          'input[type="checkbox"], input[type="radio"]',
+        ),
+      ];
+
+      for (const control of controls) {
+        if (control.closest(`#${APP_ID}`)) continue;
+
+        const descriptor = labelTextForControl(control);
+        let score = 0;
+
+        if (/匿名(?:发帖|回复)?|匿名选项/i.test(descriptor)) score += 160;
+        if (/\b(?:anonymous|anonymity|anon|is_anonymous|isanonymous|hide_?id)\b/i.test(descriptor)) score += 120;
+        if (/IWhisper|Whisper/i.test(descriptor)) score += 28;
+        if (control.type === 'checkbox') score += 12;
+        if (form && control.form === form) score += 30;
+        if (control.disabled) score -= 10;
+
+        if (score > bestScore) {
+          best = control;
+          bestScore = score;
+        }
+      }
+
+      if (bestScore >= 160) break;
+    }
+
+    return bestScore >= 90 ? best : null;
+  }
+
+  function setNativeChecked(control, checked) {
+    if (!control || control.disabled) return;
+
+    const desired = Boolean(checked);
+
+    if (control.checked !== desired && typeof control.click === 'function') {
+      control.click();
+    }
+
+    if (control.checked !== desired) {
+      control.checked = desired;
+      control.dispatchEvent(new Event('input', { bubbles: true }));
+      control.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  function focusNativeReply(target) {
+    if (!target?.isConnected) return;
+
+    if (target.closest(`.${ORIGINAL_CLASS}`)) {
+      showTemporaryOriginal();
+    }
+
+    requestAnimationFrame(() => {
+      target.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+
+      setTimeout(() => target.focus(), 260);
+    });
+  }
+
+  function makeBottomBar() {
+    state.replyBinding?.abort?.();
+    state.replyBinding = null;
+
+    const target = findReplyTarget();
+    if (!target) return null;
+
+    const binding = new AbortController();
+    state.replyBinding = binding;
+
+    const nativeAnonymous = findNativeAnonymousControl(target);
+
+    const bar = document.createElement('div');
+    bar.className = 'bcv-bottom';
+
+    const panel = document.createElement('section');
+    panel.className = 'bcv-reply-panel';
+    panel.setAttribute('aria-label', '参与讨论');
+
+    const copy = document.createElement('div');
+    copy.className = 'bcv-reply-copy';
+
+    const title = document.createElement('div');
+    title.className = 'bcv-reply-title';
+    title.textContent = '参与讨论';
+
+    const hint = document.createElement('div');
+    hint.className = 'bcv-reply-hint';
+    hint.textContent = nativeAnonymous
+      ? '匿名状态与论坛原生回复表单实时同步'
+      : '使用论坛原生编辑器提交，附件和验证码仍可正常使用';
+
+    copy.append(title, hint);
+    panel.appendChild(copy);
+
+    if (nativeAnonymous) {
+      const toggle = document.createElement('label');
+      toggle.className = 'bcv-anonymous-toggle';
+      toggle.dataset.disabled = String(Boolean(nativeAnonymous.disabled));
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = nativeAnonymous.checked;
+      checkbox.disabled = nativeAnonymous.disabled;
+      checkbox.setAttribute('aria-label', '匿名回复');
+
+      const label = document.createElement('span');
+      label.textContent = '匿名回复';
+
+      toggle.append(checkbox, label);
+      panel.appendChild(toggle);
+
+      checkbox.addEventListener('change', () => {
+        setNativeChecked(nativeAnonymous, checkbox.checked);
+        checkbox.checked = nativeAnonymous.checked;
+      }, { signal: binding.signal });
+
+      nativeAnonymous.addEventListener('change', () => {
+        checkbox.checked = nativeAnonymous.checked;
+        checkbox.disabled = nativeAnonymous.disabled;
+        toggle.dataset.disabled = String(Boolean(nativeAnonymous.disabled));
+      }, { signal: binding.signal });
+
+      const syncTimer = window.setInterval(() => {
+        if (!checkbox.isConnected || !nativeAnonymous.isConnected) {
+          clearInterval(syncTimer);
+          return;
+        }
+
+        if (checkbox.checked !== nativeAnonymous.checked) {
+          checkbox.checked = nativeAnonymous.checked;
+        }
+
+        checkbox.disabled = nativeAnonymous.disabled;
+        toggle.dataset.disabled = String(Boolean(nativeAnonymous.disabled));
+      }, 600);
+
+      binding.signal.addEventListener('abort', () => {
+        clearInterval(syncTimer);
+      }, { once: true });
+    }
+
+    const button = makeButton('写评论', false, () => {
+      focusNativeReply(target);
+    });
+
+    button.classList.add('bcv-primary');
+    panel.appendChild(button);
+    bar.appendChild(panel);
+
+    return bar;
+  }
+
+  function filterComments() {
+    const app = document.getElementById(APP_ID);
+    if (!app) return;
+
+    app.querySelectorAll('.bcv-comment').forEach((comment) => {
+      comment.hidden = state.onlyOwner && comment.dataset.authorKey !== state.ownerKey;
+    });
+  }
+
+  function hideOriginal(posts) {
+    posts.forEach((post) => post.classList.add(ORIGINAL_CLASS));
+  }
+
+  function showOriginal() {
+    document.querySelectorAll(`.${ORIGINAL_CLASS}`).forEach((node) => {
+      node.classList.remove(ORIGINAL_CLASS);
+    });
+  }
+
+  function removeView() {
+    state.replyBinding?.abort?.();
+    state.replyBinding = null;
+    document.getElementById(APP_ID)?.remove();
+    showOriginal();
+    state.lastSignature = '';
+  }
+
+  function postsSignature(posts) {
+    const first = posts[0];
+    const last = posts[posts.length - 1];
+    return `${location.href}|${posts.length}|${nodeText(first).slice(0, 80)}|${nodeText(last).slice(-80)}`;
+  }
+
+  function mountView(force = false) {
+    if (state.mounting) return false;
+    applyRootState();
+
+    if (!shouldRender()) {
+      setPreloading(false);
+      removeView();
+      return false;
+    }
+
+    const nodes = collectPostNodes();
+    if (!nodes.length) return false;
+
+    const signature = postsSignature(nodes);
+    if (!force && document.getElementById(APP_ID) && signature === state.lastSignature) {
+      hideOriginal(nodes);
+      setPreloading(false);
+      return true;
+    }
+
+    state.mounting = true;
+    try {
+      const parsed = dedupePosts(nodes.map(parsePost).filter(Boolean));
+      if (!parsed.length) return false;
+
+      document.getElementById(APP_ID)?.remove();
+      showOriginal();
+
+      const first = parsed[0];
+      state.ownerKey = first.author.key;
+      const threadTitle = findDocumentTitle(first.source, first.header.title);
+
+      const app = document.createElement('main');
+      app.id = APP_ID;
+      app.setAttribute('aria-label', '现代评论区视图');
+      app.appendChild(makeToolbar(Math.max(0, parsed.length - 1)));
+      app.appendChild(makeThread(first, threadTitle));
+
+      const sectionHead = document.createElement('div');
+      sectionHead.className = 'bcv-section-head';
+      const heading = document.createElement('h2');
+      heading.textContent = '全部评论';
+      const count = document.createElement('span');
+      count.textContent = `${Math.max(0, parsed.length - 1)} 条`;
+      sectionHead.append(heading, count);
+      app.appendChild(sectionHead);
+
+      const comments = document.createElement('section');
+      comments.className = 'bcv-comments';
+      comments.setAttribute('aria-label', '评论列表');
+
+      if (parsed.length === 1) {
+        const empty = document.createElement('div');
+        empty.className = 'bcv-empty';
+        empty.textContent = '暂时还没有回复。';
+        comments.appendChild(empty);
+      } else {
+        parsed.slice(1).forEach((post) => comments.appendChild(makeComment(post)));
+      }
+
+      app.appendChild(comments);
+      const bottom = makeBottomBar();
+      if (bottom) app.appendChild(bottom);
+
+      const parent = nodes[0].parentNode;
+      if (!parent) return false;
+
+      parent.insertBefore(app, nodes[0]);
+      hideOriginal(nodes);
+      filterComments();
+      state.lastSignature = signature;
+      setPreloading(false);
+      return true;
+    } finally {
+      state.mounting = false;
+    }
+  }
+
+  function showTemporaryOriginal() {
+    state.temporaryOriginal = true;
+    setPreloading(false);
+    applyRootState();
+    removeView();
+  }
+
+  function restoreCommentView() {
+    state.temporaryOriginal = false;
+    state.onlyOwner = false;
+    applyRootState();
+    setPreloading(true);
+    scheduleRebuild(0, true);
+  }
+
+  function setPersistentEnabled(value) {
+    state.enabled = value;
+    state.temporaryOriginal = false;
+    setPref(PREF.enabled, value);
+    applyRootState();
+
+    if (value) {
+      setPreloading(true);
+      scheduleRebuild(0, true);
+    } else {
+      setPreloading(false);
+      removeView();
+    }
+  }
+
+  function scheduleRebuild(delay = 120, force = false) {
+    clearTimeout(state.rebuildTimer);
+    state.rebuildTimer = window.setTimeout(() => mountView(force), delay);
+  }
+
+  function observePage() {
+    state.observer?.disconnect();
+    state.observer = new MutationObserver((mutations) => {
+      if (!shouldRender() || state.mounting) return;
+
+      const app = document.getElementById(APP_ID);
+      let relevant = !app;
+
+      if (!relevant) {
+        relevant = mutations.some((mutation) => {
+          if (mutation.target instanceof Element && mutation.target.closest(`#${APP_ID}`)) return false;
+
+          return [...mutation.addedNodes, ...mutation.removedNodes].some((node) => {
+            if (!(node instanceof Element)) return false;
+            if (node.id === APP_ID || node.closest?.(`#${APP_ID}`)) return false;
+            return node.matches?.('table.article, .a-wrap, .a-content-wrap') ||
+              Boolean(node.querySelector?.('table.article, .a-wrap, .a-content-wrap'));
+          });
+        });
+      }
+
+      if (relevant) scheduleRebuild(160, true);
+    });
+
+    state.observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  }
+
+  function handleRouteChange() {
+    if (state.currentUrl === location.href) return;
+    state.currentUrl = location.href;
+    state.temporaryOriginal = false;
+    state.onlyOwner = false;
+    removeView();
+    applyRootState();
+    setPreloading(true);
+    scheduleRebuild(40, true);
+  }
+
+  function cycleTheme() {
+    const order = ['auto', 'light', 'dark'];
+    const current = order.indexOf(state.theme);
+    state.theme = order[(current + 1) % order.length];
+    setPref(PREF.theme, state.theme);
+    applyRootState();
+  }
+
+  if (typeof GM_registerMenuCommand === 'function') {
+    GM_registerMenuCommand('恢复评论区视图', restoreCommentView);
+    GM_registerMenuCommand('始终启用评论区视图', () => setPersistentEnabled(true));
+    GM_registerMenuCommand('持久停用评论区视图', () => setPersistentEnabled(false));
+    GM_registerMenuCommand('切换主题：自动 / 浅色 / 深色', cycleTheme);
+    GM_registerMenuCommand('切换引用折叠', () => {
+      state.collapseQuotes = !state.collapseQuotes;
+      setPref(PREF.quotes, state.collapseQuotes);
+      applyRootState();
+    });
+  }
+
+  darkMedia?.addEventListener?.('change', () => {
+    if (state.theme === 'auto') applyRootState();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (!event.altKey || !event.shiftKey || event.key.toLowerCase() !== 'c') return;
+    event.preventDefault();
+
+    if (state.temporaryOriginal || !document.getElementById(APP_ID)) restoreCommentView();
+    else showTemporaryOriginal();
+  });
+
+  window.addEventListener('hashchange', handleRouteChange);
+  window.addEventListener('popstate', handleRouteChange);
+
+  const originalPushState = history.pushState;
+  history.pushState = function (...args) {
+    const result = originalPushState.apply(this, args);
+    queueMicrotask(handleRouteChange);
+    return result;
+  };
+
+  const originalReplaceState = history.replaceState;
+  history.replaceState = function (...args) {
+    const result = originalReplaceState.apply(this, args);
+    queueMicrotask(handleRouteChange);
+    return result;
+  };
+
+  function boot() {
+    if (state.booted || !document.documentElement) return;
+    state.booted = true;
+
+    applyRootState();
+    setPreloading(true);
+    observePage();
+    scheduleRebuild(0, true);
+
+    // 页面脚本可能在首次加载后替换正文。持续检查可保证刷新后视图不会消失。
+    window.setInterval(() => {
+      if (!shouldRender()) return;
+      const app = document.getElementById(APP_ID);
+      const posts = collectPostNodes();
+      if (!app && posts.length) mountView(true);
+      else if (app && posts.length) {
+        hideOriginal(posts);
+        setPreloading(false);
+      }
+    }, 1200);
+  }
+
+  // 不等待 DOMContentLoaded：从 HTML 流中一出现帖子节点就立即重建，
+  // 这样首屏不会先绘制旧论坛，再突然切换到现代界面。
+  boot();
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      scheduleRebuild(0, true);
+    }, { once: true });
+  }
+})();
+
+/* ========================================================================
+ * BYR Product UI v6 — board cards, modern pagination, global interaction
+ * ====================================================================== */
+(() => {
+  'use strict';
+
+  const SHELL_CLASS = 'bmui-shell';
+  const BOARD_APP_ID = 'bmui-board-app';
+  const ARTICLE_APP_ID = 'byr-comment-view-v4';
+  const PREF_THEME = 'bcv4-theme';
+  const PREF_BOARD_MODE = 'bmui-board-mode';
+  const PREF_BOARD_DENSITY = 'bmui-board-density';
+
+  const uiState = {
+    url: location.href,
+    boardSignature: '',
+    boardOriginal: false,
+    mutationTimer: 0,
+    activePager: null,
+  };
+
+  const getValue = (key, fallback) => {
+    try {
+      if (typeof GM_getValue === 'function') return GM_getValue(key, fallback);
+    } catch { /* fall through */ }
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  };
+
+  const setValue = (key, value) => {
+    try {
+      if (typeof GM_setValue === 'function') {
+        GM_setValue(key, value);
+        return;
+      }
+    } catch { /* fall through */ }
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* no-op */ }
+  };
+
+  const routeText = () => `${location.pathname}${location.search}${location.hash}`;
+  const isNewFrontend = () => /^\/n(?:\/|$)/i.test(location.pathname);
+  const isBoardRoute = () => /(?:^|\/)board(?:\/|\?|$)/i.test(routeText()) || /#!?board\//i.test(routeText());
+  const isArticleRouteV6 = () => /(?:^|\/)article(?:\/|\?|$)/i.test(routeText()) || /#!?article\//i.test(routeText());
+
+  const css = String.raw`
+html.${SHELL_CLASS} {
+  --bmui-bg: #f4f6f9;
+  --bmui-surface: #ffffff;
+  --bmui-surface-2: #f8fafc;
+  --bmui-text: #172033;
+  --bmui-text-2: #536076;
+  --bmui-muted: #8a95a7;
+  --bmui-line: #e3e8f0;
+  --bmui-line-strong: #d5dce7;
+  --bmui-primary: #245fc7;
+  --bmui-primary-strong: #164cae;
+  --bmui-primary-soft: #edf4ff;
+  --bmui-success: #16845b;
+  --bmui-warning: #a56a10;
+  --bmui-danger: #c44242;
+  --bmui-shadow-sm: 0 2px 10px rgba(23, 32, 51, .055);
+  --bmui-shadow-md: 0 10px 34px rgba(23, 32, 51, .08);
+  --bmui-radius: 14px;
+  --bmui-radius-sm: 9px;
+  color-scheme: light;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"],
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] {
+  --bmui-bg: #0f1319;
+  --bmui-surface: #181d25;
+  --bmui-surface-2: #1e242d;
+  --bmui-text: #edf2f8;
+  --bmui-text-2: #b7c0cd;
+  --bmui-muted: #818c9c;
+  --bmui-line: #2a323d;
+  --bmui-line-strong: #394352;
+  --bmui-primary: #8bb4ff;
+  --bmui-primary-strong: #a8c8ff;
+  --bmui-primary-soft: #203453;
+  --bmui-success: #6fd6ae;
+  --bmui-warning: #efc46e;
+  --bmui-danger: #ff9292;
+  --bmui-shadow-sm: 0 3px 12px rgba(0, 0, 0, .18);
+  --bmui-shadow-md: 0 12px 38px rgba(0, 0, 0, .28);
+  color-scheme: dark;
+}
+
+html.${SHELL_CLASS} body {
+  background: var(--bmui-bg) !important;
+  color: var(--bmui-text);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif !important;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html.${SHELL_CLASS} a:focus-visible,
+html.${SHELL_CLASS} button:focus-visible,
+html.${SHELL_CLASS} input:focus-visible,
+html.${SHELL_CLASS} textarea:focus-visible,
+html.${SHELL_CLASS} select:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--bmui-primary) 28%, transparent) !important;
+  outline-offset: 2px !important;
+}
+
+html.${SHELL_CLASS} #main,
+html.${SHELL_CLASS} #body,
+html.${SHELL_CLASS} .main,
+html.${SHELL_CLASS} .b-content {
+  color: var(--bmui-text);
+}
+
+html.${SHELL_CLASS} #main input[type="text"],
+html.${SHELL_CLASS} #main input[type="search"],
+html.${SHELL_CLASS} #main input[type="password"],
+html.${SHELL_CLASS} #main textarea,
+html.${SHELL_CLASS} #main select,
+html.${SHELL_CLASS} .b-content input[type="text"],
+html.${SHELL_CLASS} .b-content input[type="search"],
+html.${SHELL_CLASS} .b-content textarea,
+html.${SHELL_CLASS} .b-content select {
+  min-height: 36px;
+  padding: 7px 10px !important;
+  border: 1px solid var(--bmui-line-strong) !important;
+  border-radius: 9px !important;
+  background: var(--bmui-surface) !important;
+  color: var(--bmui-text) !important;
+  font: inherit !important;
+  font-size: 14px !important;
+  box-shadow: none !important;
+}
+
+html.${SHELL_CLASS} #main input[type="submit"],
+html.${SHELL_CLASS} #main input[type="button"],
+html.${SHELL_CLASS} #main button,
+html.${SHELL_CLASS} .b-content input[type="submit"],
+html.${SHELL_CLASS} .b-content button {
+  min-height: 34px;
+  padding: 6px 12px !important;
+  border: 1px solid var(--bmui-line-strong) !important;
+  border-radius: 9px !important;
+  background: var(--bmui-surface) !important;
+  color: var(--bmui-text-2) !important;
+  font: inherit !important;
+  font-size: 13px !important;
+  font-weight: 650 !important;
+  cursor: pointer;
+}
+
+/* Board product view */
+#${BOARD_APP_ID} {
+  width: min(calc(100% - 22px), 1120px);
+  margin: 10px auto 30px;
+  color: var(--bmui-text);
+  font-family: inherit;
+  text-align: left;
+}
+
+#${BOARD_APP_ID}, #${BOARD_APP_ID} *, #${BOARD_APP_ID} *::before, #${BOARD_APP_ID} *::after {
+  box-sizing: border-box;
+}
+
+#${BOARD_APP_ID} a { text-decoration: none !important; }
+
+.bmui-board-header {
+  position: sticky;
+  top: 6px;
+  z-index: 140;
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(220px, 360px) auto;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--bmui-line) 88%, transparent);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--bmui-surface) 91%, transparent);
+  box-shadow: var(--bmui-shadow-sm);
+  backdrop-filter: blur(16px) saturate(140%);
+}
+
+.bmui-board-heading { min-width: 0; }
+.bmui-board-heading h1 {
+  margin: 0;
+  color: var(--bmui-text);
+  font-size: 20px;
+  font-weight: 780;
+  line-height: 1.25;
+  letter-spacing: -.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bmui-board-heading p {
+  margin: 2px 0 0;
+  color: var(--bmui-muted);
+  font-size: 12px;
+}
+
+.bmui-board-search {
+  position: relative;
+  min-width: 0;
+}
+.bmui-board-search::before {
+  content: "⌕";
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-52%);
+  color: var(--bmui-muted);
+  font-size: 16px;
+  pointer-events: none;
+}
+.bmui-board-search input {
+  width: 100%;
+  height: 38px;
+  padding: 7px 34px 7px 34px !important;
+  border: 1px solid var(--bmui-line) !important;
+  border-radius: 10px !important;
+  background: var(--bmui-surface-2) !important;
+  color: var(--bmui-text) !important;
+  font: inherit !important;
+  font-size: 14px !important;
+}
+.bmui-board-search kbd {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 1px 5px;
+  border: 1px solid var(--bmui-line);
+  border-radius: 5px;
+  color: var(--bmui-muted);
+  background: var(--bmui-surface);
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.bmui-board-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.bmui-ui-button,
+.bmui-action-link {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--bmui-line-strong);
+  border-radius: 9px;
+  background: var(--bmui-surface);
+  color: var(--bmui-text-2) !important;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 690;
+  line-height: 1;
+  cursor: pointer;
+}
+.bmui-ui-button:hover,
+.bmui-ui-button[aria-pressed="true"],
+.bmui-action-link:hover {
+  border-color: color-mix(in srgb, var(--bmui-primary) 50%, var(--bmui-line));
+  background: var(--bmui-primary-soft);
+  color: var(--bmui-primary) !important;
+}
+.bmui-action-link.bmui-primary-action {
+  border-color: var(--bmui-primary);
+  background: var(--bmui-primary);
+  color: #fff !important;
+}
+
+.bmui-topic-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#${BOARD_APP_ID}[data-view="list"] .bmui-topic-grid {
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+
+.bmui-topic-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 108px;
+  padding: 14px 15px 12px;
+  border: 1px solid var(--bmui-line);
+  border-radius: 13px;
+  background: var(--bmui-surface);
+  box-shadow: 0 1px 0 rgba(23, 32, 51, .025);
+  cursor: pointer;
+  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.bmui-topic-card:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--bmui-primary) 36%, var(--bmui-line));
+  box-shadow: var(--bmui-shadow-sm);
+  background: color-mix(in srgb, var(--bmui-surface) 97%, var(--bmui-primary-soft));
+}
+.bmui-topic-card:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--bmui-primary) 25%, transparent);
+  outline-offset: 2px;
+}
+.bmui-topic-card[data-hidden="true"] { display: none !important; }
+.bmui-topic-card[data-unread="true"]::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 19px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bmui-primary);
+  box-shadow: 0 0 0 3px var(--bmui-bg);
+}
+
+.bmui-topic-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 18px;
+  margin-bottom: 4px;
+}
+.bmui-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bmui-surface-2);
+  color: var(--bmui-text-2);
+  font-size: 10px;
+  font-weight: 760;
+  line-height: 1;
+}
+.bmui-badge[data-kind="notice"] { background: #fff1df; color: #9a5b0c; }
+.bmui-badge[data-kind="top"] { background: #ffecec; color: #b23d3d; }
+.bmui-badge[data-kind="digest"] { background: #eaf8f1; color: #167553; }
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .bmui-badge[data-kind="notice"],
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="notice"] { background: #3b2d1d; color: #f0c277; }
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .bmui-badge[data-kind="top"],
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="top"] { background: #3a2225; color: #ff9c9c; }
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .bmui-badge[data-kind="digest"],
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { background: #18372c; color: #75d3ac; }
+
+.bmui-topic-title {
+  display: -webkit-box;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--bmui-text) !important;
+  font-size: 16.5px;
+  font-weight: 710;
+  line-height: 1.43;
+  letter-spacing: -.006em;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.bmui-topic-title:hover { color: var(--bmui-primary) !important; }
+
+.bmui-topic-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 11px;
+  color: var(--bmui-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.bmui-topic-author,
+.bmui-topic-latest {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bmui-topic-author strong { color: var(--bmui-text-2); font-weight: 650; }
+.bmui-topic-stats {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.bmui-topic-replies {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--bmui-text-2);
+  font-weight: 670;
+}
+
+#${BOARD_APP_ID}[data-density="compact"] .bmui-topic-grid { gap: 7px; }
+#${BOARD_APP_ID}[data-density="compact"] .bmui-topic-card {
+  min-height: 82px;
+  padding: 10px 12px 9px;
+  border-radius: 10px;
+}
+#${BOARD_APP_ID}[data-density="compact"] .bmui-topic-badges { margin-bottom: 2px; min-height: 15px; }
+#${BOARD_APP_ID}[data-density="compact"] .bmui-badge { min-height: 16px; font-size: 9.5px; }
+#${BOARD_APP_ID}[data-density="compact"] .bmui-topic-title { font-size: 15.5px; -webkit-line-clamp: 1; }
+#${BOARD_APP_ID}[data-density="compact"] .bmui-topic-meta { padding-top: 7px; font-size: 11.5px; }
+
+#${BOARD_APP_ID}[data-view="list"] .bmui-topic-card {
+  min-height: 0;
+  padding: 12px 14px;
+}
+#${BOARD_APP_ID}[data-view="list"] .bmui-topic-badges { min-height: 0; margin-bottom: 3px; }
+#${BOARD_APP_ID}[data-view="list"] .bmui-topic-title { -webkit-line-clamp: 1; }
+
+.bmui-board-empty {
+  grid-column: 1 / -1;
+  padding: 48px 20px;
+  border: 1px dashed var(--bmui-line-strong);
+  border-radius: 13px;
+  color: var(--bmui-muted);
+  background: var(--bmui-surface);
+  text-align: center;
+}
+
+.bmui-original-topic-table { display: none !important; }
+html.bmui-board-original .bmui-original-topic-table { display: revert !important; }
+html.bmui-board-original #${BOARD_APP_ID} .bmui-topic-grid,
+html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important; }
+
+/* Unified pagination */
+.bmui-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: min(100%, 760px);
+  margin: 12px auto;
+  padding: 6px;
+  border: 1px solid var(--bmui-line);
+  border-radius: 12px;
+  background: var(--bmui-surface);
+  box-shadow: var(--bmui-shadow-sm);
+}
+#${BOARD_APP_ID} > .bmui-pager { width: 100%; }
+.bmui-page-button,
+.bmui-page-number {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--bmui-text-2) !important;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 690;
+  line-height: 1;
+  text-decoration: none !important;
+  cursor: pointer;
+}
+.bmui-page-button:hover,
+.bmui-page-number:hover {
+  border-color: var(--bmui-line);
+  background: var(--bmui-primary-soft);
+  color: var(--bmui-primary) !important;
+}
+.bmui-page-number[aria-current="page"] {
+  border-color: var(--bmui-primary);
+  background: var(--bmui-primary);
+  color: #fff !important;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--bmui-primary) 22%, transparent);
+}
+.bmui-page-button[aria-disabled="true"] {
+  opacity: .36;
+  pointer-events: none;
+}
+.bmui-page-info {
+  min-width: 62px;
+  color: var(--bmui-muted);
+  font-size: 12px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.bmui-page-ellipsis { color: var(--bmui-muted); padding: 0 2px; }
+
+.bmui-floating-pager {
+  position: fixed;
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 9998;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--bmui-line) 88%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bmui-surface) 91%, transparent);
+  box-shadow: 0 10px 34px rgba(17, 27, 45, .17);
+  backdrop-filter: blur(17px) saturate(145%);
+  transform: translateX(-50%);
+}
+.bmui-floating-pager .bmui-page-button { min-width: 46px; height: 42px; }
+.bmui-floating-pager .bmui-page-info { padding: 0 5px; font-weight: 680; }
+
+/* Article page integration */
+#${ARTICLE_APP_ID} .bmui-article-top-pager { margin-top: -1px; margin-bottom: 9px; }
+#${ARTICLE_APP_ID} .bmui-article-bottom-pager { margin-top: 13px; }
+html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
+
+/* Small utility: back to top */
+#bmui-back-to-top {
+  position: fixed;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  z-index: 9997;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--bmui-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bmui-surface) 92%, transparent);
+  color: var(--bmui-text-2);
+  box-shadow: var(--bmui-shadow-sm);
+  backdrop-filter: blur(12px);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity .16s ease, transform .16s ease, background .16s ease;
+}
+#bmui-back-to-top[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+#bmui-back-to-top:hover { background: var(--bmui-primary-soft); color: var(--bmui-primary); }
+
+@media (max-width: 900px) {
+  .bmui-board-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .bmui-board-search { grid-column: 1 / -1; grid-row: 2; }
+}
+
+@media (max-width: 720px) {
+  #${BOARD_APP_ID} { width: min(calc(100% - 10px), 1120px); margin-top: 5px; }
+  .bmui-board-header { top: 3px; padding: 8px; border-radius: 11px; }
+  .bmui-board-heading h1 { font-size: 18px; }
+  .bmui-board-actions { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+  .bmui-board-actions::-webkit-scrollbar { display: none; }
+  .bmui-topic-grid { grid-template-columns: 1fr; gap: 8px; }
+  .bmui-topic-card { min-height: 96px; padding: 12px 13px 10px; border-radius: 11px; }
+  .bmui-topic-title { font-size: 16px; }
+  .bmui-topic-meta { padding-top: 9px; }
+  .bmui-pager { width: calc(100% - 8px); overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+  .bmui-pager::-webkit-scrollbar { display: none; }
+  .bmui-page-button, .bmui-page-number { flex: 0 0 auto; min-width: 40px; height: 40px; }
+  .bmui-floating-pager { bottom: max(8px, env(safe-area-inset-bottom)); }
+  .bmui-floating-pager .bmui-page-button { min-width: 50px; height: 44px; }
+  #bmui-back-to-top { right: 8px; bottom: 64px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bmui-topic-card, #bmui-back-to-top { transition: none !important; }
+  .bmui-topic-card:hover { transform: none; }
+}
+`;
+
+  function injectCss(value) {
+    if (typeof GM_addStyle === 'function') {
+      GM_addStyle(value);
+      return;
+    }
+    const style = document.createElement('style');
+    style.textContent = value;
+    (document.head || document.documentElement)?.appendChild(style);
+  }
+
+  injectCss(css);
+
+  function syncShell() {
+    const root = document.documentElement;
+    if (!root || isNewFrontend()) {
+      root?.classList.remove(SHELL_CLASS, 'bmui-board-original');
+      return;
+    }
+    root.classList.add(SHELL_CLASS);
+    const savedTheme = getValue(PREF_THEME, 'auto');
+    const dark = savedTheme === 'dark' || (savedTheme === 'auto' && matchMedia?.('(prefers-color-scheme: dark)').matches);
+    root.dataset.bmuiTheme = dark ? 'dark' : 'light';
+    root.classList.toggle('bmui-board-original', uiState.boardOriginal);
+  }
+
+  function text(node) {
+    return (node?.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function unique(nodes) {
+    return [...new Set(nodes.filter(Boolean))];
+  }
+
+  function articleHref(anchor) {
+    const value = anchor?.getAttribute('href') || '';
+    return /(?:^|\/|#!?)article\/[^/?#]+\/\d+/i.test(value) ? value : '';
+  }
+
+  function topicAnchorIn(node) {
+    const anchors = [...node.querySelectorAll('a[href]')]
+      .filter((a) => articleHref(a))
+      .filter((a) => !/^(回复|回帖|查看|原文|更多)$/i.test(text(a)));
+    return anchors.sort((a, b) => text(b).length - text(a).length)[0] || null;
+  }
+
+  function collectBoardGroups() {
+    const anchors = [...document.querySelectorAll('a[href]')]
+      .filter((a) => !a.closest(`#${BOARD_APP_ID}, #${ARTICLE_APP_ID}`))
+      .filter((a) => articleHref(a));
+
+    const rowCandidates = unique(anchors.map((anchor) =>
+      anchor.closest('tr') ||
+      anchor.closest('li') ||
+      anchor.closest('.topic-item, .board-item, .b-item, .list-item')
+    ));
+
+    const validRows = rowCandidates.filter((row) => {
+      const anchor = topicAnchorIn(row);
+      const content = text(row);
+      return Boolean(anchor && text(anchor).length >= 2 && content.length >= text(anchor).length);
+    });
+
+    const tables = unique(validRows.map((row) => row.closest('table')))
+      .filter((table) => {
+        const count = validRows.filter((row) => table.contains(row)).length;
+        return count >= 2;
+      });
+
+    if (tables.length) {
+      const rows = validRows.filter((row) => tables.some((table) => table.contains(row)));
+      return { rows, containers: tables };
+    }
+
+    const parentGroups = new Map();
+    validRows.forEach((row) => {
+      const parent = row.parentElement;
+      if (!parent) return;
+      const list = parentGroups.get(parent) || [];
+      list.push(row);
+      parentGroups.set(parent, list);
+    });
+    const selected = [...parentGroups.entries()].filter(([, rows]) => rows.length >= 2);
+    return {
+      rows: unique(selected.flatMap(([, rows]) => rows)),
+      containers: selected.map(([parent]) => parent),
+    };
+  }
+
+  function routeBoardName() {
+    const value = routeText();
+    const match = value.match(/(?:#!?)?board\/([^/?#]+)/i);
+    if (!match) return '版面主题';
+    try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+  }
+
+  function findBoardTitle() {
+    const candidates = [
+      '.b-head h1', '.board-title', '.b-title', '#main h1', '#main h2',
+      '.b-nav', '.location', '.breadcrumb', '.breadcrumbs'
+    ];
+    for (const selector of candidates) {
+      for (const node of document.querySelectorAll(selector)) {
+        if (node.closest(`#${BOARD_APP_ID}`)) continue;
+        let value = text(node).replace(/^北邮人论坛\s*[>›»]+\s*/i, '').trim();
+        if (value.includes('>>')) value = value.split('>>').filter(Boolean).pop().trim();
+        if (value && value.length <= 90 && !/分页|贴数|文章数/i.test(value)) return value;
+      }
+    }
+    return routeBoardName();
+  }
+
+  function extractBadges(title, rowText) {
+    const value = `${title} ${rowText}`;
+    const result = [];
+    if (/\[?公告\]?|版规|版务公告/.test(value)) result.push({ label: '公告', kind: 'notice' });
+    if (/\[?置顶\]?|置顶帖|顶置/.test(value)) result.push({ label: '置顶', kind: 'top' });
+    if (/\[?精华\]?|精华帖/.test(value)) result.push({ label: '精华', kind: 'digest' });
+    return result;
+  }
+
+  function parseDate(value) {
+    const patterns = [
+      /\b(20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2})?)\b/,
+      /\b(\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2})?)\b/,
+      /\b(今天\s*\d{1,2}:\d{2}|昨天\s*\d{1,2}:\d{2}|\d{1,2}:\d{2})\b/
+    ];
+    for (const pattern of patterns) {
+      const match = value.match(pattern);
+      if (match) return match[1];
+    }
+    return '';
+  }
+
+  function userLinksIn(row) {
+    return [...row.querySelectorAll('a[href]')]
+      .filter((a) => !articleHref(a))
+      .filter((a) => /user|query|mail/i.test(a.getAttribute('href') || '') || /作者|用户|最后回复/i.test(a.className || ''))
+      .filter((a) => text(a));
+  }
+
+  function parseReplyCount(row, titleAnchor) {
+    const direct = row.querySelector('.reply, .replies, .reply-count, .b-reply, [class*="reply-count"], [class*="replynum"]');
+    const directMatch = text(direct).match(/\d+/);
+    if (directMatch) return Number(directMatch[0]);
+
+    const cells = [...row.querySelectorAll('td')];
+    const titleCell = titleAnchor.closest('td');
+    const numbers = cells
+      .filter((cell) => cell !== titleCell)
+      .map((cell) => text(cell))
+      .filter((value) => /^\d{1,6}$/.test(value))
+      .map(Number)
+      .filter((value) => value >= 0 && value < 100000);
+
+    return numbers.length ? numbers[numbers.length - 1] : null;
+  }
+
+  function parseTopic(row, index) {
+    const titleAnchor = topicAnchorIn(row);
+    if (!titleAnchor) return null;
+    const rawTitle = text(titleAnchor);
+    if (!rawTitle) return null;
+
+    const cleanTitle = rawTitle
+      .replace(/^\s*(?:\[?(?:公告|置顶|精华)\]?\s*)+/g, '')
+      .trim() || rawTitle;
+    const rowValue = text(row);
+    const users = userLinksIn(row);
+    const author = text(users[0]) || text(row.querySelector('.author, .b-author, [class*="author"]')) || '匿名用户';
+    const latestAuthor = text(users.at(-1)) || '';
+    const replyCount = parseReplyCount(row, titleAnchor);
+    const date = parseDate(rowValue);
+    const unread = /unread|new|未读/i.test(`${row.className} ${titleAnchor.className}`) || getComputedStyle(titleAnchor).fontWeight >= 600;
+
+    return {
+      index,
+      href: titleAnchor.href,
+      title: cleanTitle,
+      fullTitle: rawTitle,
+      author,
+      latestAuthor: latestAuthor !== author ? latestAuthor : '',
+      replyCount,
+      date,
+      badges: extractBadges(rawTitle, rowValue),
+      unread,
+      source: row,
+    };
+  }
+
+  function makeBadge(item) {
+    const badge = document.createElement('span');
+    badge.className = 'bmui-badge';
+    badge.dataset.kind = item.kind;
+    badge.textContent = item.label;
+    return badge;
+  }
+
+  function makeTopicCard(topic) {
+    const card = document.createElement('article');
+    card.className = 'bmui-topic-card';
+    card.tabIndex = 0;
+    card.dataset.unread = String(topic.unread);
+    card.dataset.search = `${topic.title} ${topic.author} ${topic.latestAuthor}`.toLowerCase();
+    card.setAttribute('aria-label', `打开主题：${topic.title}`);
+
+    const badges = document.createElement('div');
+    badges.className = 'bmui-topic-badges';
+    topic.badges.forEach((badge) => badges.appendChild(makeBadge(badge)));
+
+    const title = document.createElement('a');
+    title.className = 'bmui-topic-title';
+    title.href = topic.href;
+    title.textContent = topic.title;
+    title.title = topic.fullTitle;
+
+    const meta = document.createElement('div');
+    meta.className = 'bmui-topic-meta';
+
+    const author = document.createElement('div');
+    author.className = 'bmui-topic-author';
+    author.innerHTML = `作者 <strong></strong>`;
+    author.querySelector('strong').textContent = topic.author;
+
+    const stats = document.createElement('div');
+    stats.className = 'bmui-topic-stats';
+    if (topic.date) {
+      const latest = document.createElement('span');
+      latest.className = 'bmui-topic-latest';
+      latest.textContent = topic.latestAuthor ? `${topic.latestAuthor} · ${topic.date}` : topic.date;
+      latest.title = topic.latestAuthor ? `最后回复：${topic.latestAuthor}` : '更新时间';
+      stats.appendChild(latest);
+    }
+    if (topic.replyCount !== null) {
+      const replies = document.createElement('span');
+      replies.className = 'bmui-topic-replies';
+      replies.textContent = `💬 ${topic.replyCount}`;
+      replies.title = `${topic.replyCount} 条回复`;
+      stats.appendChild(replies);
+    }
+
+    meta.append(author, stats);
+    if (topic.badges.length) card.appendChild(badges);
+    card.append(title, meta);
+
+    const open = (event) => {
+      if (event.target.closest('a, button')) return;
+      location.href = topic.href;
+    };
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        location.href = topic.href;
+      }
+    });
+    return card;
+  }
+
+  function findBoardActions() {
+    const patterns = /新话题|发表主题|发表文章|发文|发帖|新主题/i;
+    return unique([...document.querySelectorAll('a[href]')]
+      .filter((a) => !a.closest(`#${BOARD_APP_ID}, #${ARTICLE_APP_ID}`))
+      .filter((a) => patterns.test(text(a))))
+      .slice(0, 2);
+  }
+
+  function makeUiButton(label, pressed, handler) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bmui-ui-button';
+    button.textContent = label;
+    button.setAttribute('aria-pressed', String(Boolean(pressed)));
+    button.addEventListener('click', handler);
+    return button;
+  }
+
+  function toggleTheme() {
+    const current = getValue(PREF_THEME, 'auto');
+    const resolvedDark = document.documentElement.dataset.bmuiTheme === 'dark';
+    const next = current === 'auto' ? (resolvedDark ? 'light' : 'dark') : (current === 'dark' ? 'light' : 'dark');
+    setValue(PREF_THEME, next);
+    document.documentElement.dataset.bmuiTheme = next;
+    document.documentElement.dataset.bcv4Theme = next;
+  }
+
+  function boardSignature(topics) {
+    return [location.href, topics.length, topics[0]?.href, topics.at(-1)?.href].join('|');
+  }
+
+  function renderBoard(force = false) {
+    if (!isBoardRoute() || isNewFrontend()) {
+      document.getElementById(BOARD_APP_ID)?.remove();
+      document.querySelectorAll('.bmui-original-topic-table').forEach((node) => node.classList.remove('bmui-original-topic-table'));
+      return;
+    }
+
+    const group = collectBoardGroups();
+    const topics = group.rows.map(parseTopic).filter(Boolean);
+    if (topics.length < 2 || !group.containers.length) return;
+
+    const signature = boardSignature(topics);
+    if (!force && signature === uiState.boardSignature && document.getElementById(BOARD_APP_ID)) return;
+
+    document.getElementById(BOARD_APP_ID)?.remove();
+    group.containers.forEach((container) => container.classList.add('bmui-original-topic-table'));
+
+    const app = document.createElement('main');
+    app.id = BOARD_APP_ID;
+    app.dataset.view = getValue(PREF_BOARD_MODE, 'cards');
+    app.dataset.density = getValue(PREF_BOARD_DENSITY, 'comfortable');
+    app.setAttribute('aria-label', '现代版面主题列表');
+
+    const header = document.createElement('header');
+    header.className = 'bmui-board-header';
+
+    const heading = document.createElement('div');
+    heading.className = 'bmui-board-heading';
+    const h1 = document.createElement('h1');
+    h1.textContent = findBoardTitle();
+    const subtitle = document.createElement('p');
+    subtitle.textContent = `${topics.length} 个主题 · 按 / 搜索`;
+    heading.append(h1, subtitle);
+
+    const search = document.createElement('label');
+    search.className = 'bmui-board-search';
+    search.setAttribute('aria-label', '搜索当前页面主题');
+    const input = document.createElement('input');
+    input.type = 'search';
+    input.placeholder = '搜索标题或作者';
+    input.autocomplete = 'off';
+    const key = document.createElement('kbd');
+    key.textContent = '/';
+    search.append(input, key);
+
+    const actions = document.createElement('div');
+    actions.className = 'bmui-board-actions';
+
+    findBoardActions().forEach((source, index) => {
+      const link = document.createElement('a');
+      link.className = `bmui-action-link${index === 0 ? ' bmui-primary-action' : ''}`;
+      link.href = source.href;
+      link.textContent = text(source) || '发布主题';
+      actions.appendChild(link);
+    });
+
+    const viewButton = makeUiButton(app.dataset.view === 'cards' ? '列表' : '卡片', false, () => {
+      const next = app.dataset.view === 'cards' ? 'list' : 'cards';
+      app.dataset.view = next;
+      setValue(PREF_BOARD_MODE, next);
+      viewButton.textContent = next === 'cards' ? '列表' : '卡片';
+    });
+
+    const densityButton = makeUiButton(app.dataset.density === 'compact' ? '舒适' : '紧凑', false, () => {
+      const next = app.dataset.density === 'compact' ? 'comfortable' : 'compact';
+      app.dataset.density = next;
+      setValue(PREF_BOARD_DENSITY, next);
+      densityButton.textContent = next === 'compact' ? '舒适' : '紧凑';
+    });
+
+    const themeButton = makeUiButton('主题', false, toggleTheme);
+    const originalButton = makeUiButton('原始列表', uiState.boardOriginal, () => {
+      uiState.boardOriginal = !uiState.boardOriginal;
+      originalButton.setAttribute('aria-pressed', String(uiState.boardOriginal));
+      originalButton.textContent = uiState.boardOriginal ? '现代列表' : '原始列表';
+      syncShell();
+    });
+
+    actions.append(viewButton, densityButton, themeButton, originalButton);
+    header.append(heading, search, actions);
+    app.appendChild(header);
+
+    const pagerData = getPagerData('board');
+    const topPager = makePager(pagerData, 'bmui-board-top-pager');
+    if (topPager) app.appendChild(topPager);
+
+    const grid = document.createElement('section');
+    grid.className = 'bmui-topic-grid';
+    grid.setAttribute('aria-label', '主题卡片');
+    topics.forEach((topic) => grid.appendChild(makeTopicCard(topic)));
+
+    const empty = document.createElement('div');
+    empty.className = 'bmui-board-empty';
+    empty.textContent = '没有找到匹配的主题';
+    empty.hidden = true;
+    grid.appendChild(empty);
+    app.appendChild(grid);
+
+    const bottomPager = makePager(pagerData, 'bmui-board-bottom-pager');
+    if (bottomPager) app.appendChild(bottomPager);
+
+    input.addEventListener('input', () => {
+      const query = input.value.trim().toLowerCase();
+      let visible = 0;
+      grid.querySelectorAll('.bmui-topic-card').forEach((card) => {
+        const hidden = Boolean(query && !card.dataset.search.includes(query));
+        card.dataset.hidden = String(hidden);
+        if (!hidden) visible += 1;
+      });
+      empty.hidden = visible !== 0;
+      subtitle.textContent = query ? `${visible} 个匹配主题` : `${topics.length} 个主题 · 按 / 搜索`;
+    });
+
+    const firstContainer = group.containers[0];
+    firstContainer.parentNode?.insertBefore(app, firstContainer);
+    uiState.boardSignature = signature;
+  }
+
+  function currentPageNumber() {
+    const url = new URL(location.href);
+    const direct = url.searchParams.get('p');
+    if (direct && /^\d+$/.test(direct)) return Math.max(1, Number(direct));
+    const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
+    const hashPage = new URLSearchParams(hashQuery).get('p');
+    return hashPage && /^\d+$/.test(hashPage) ? Math.max(1, Number(hashPage)) : 1;
+  }
+
+  function routeKey(urlLike, kind) {
+    let value;
+    try {
+      const url = new URL(urlLike, location.href);
+      value = `${url.pathname}${url.hash.split('?')[0]}`;
+    } catch {
+      value = String(urlLike || '');
+    }
+    const pattern = kind === 'article'
+      ? /(?:#!?)?article\/([^/?#]+)\/(\d+)/i
+      : /(?:#!?)?board\/([^/?#]+)/i;
+    const match = value.match(pattern);
+    return match ? match.slice(1).join('/') : '';
+  }
+
+  function pageFromUrl(href) {
+    try {
+      const url = new URL(href, location.href);
+      const direct = url.searchParams.get('p');
+      if (direct && /^\d+$/.test(direct)) return Number(direct);
+      const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
+      const hashPage = new URLSearchParams(hashQuery).get('p');
+      return hashPage && /^\d+$/.test(hashPage) ? Number(hashPage) : 1;
+    } catch {
+      return 0;
+    }
+  }
+
+  function makePageUrl(page) {
+    const url = new URL(location.href);
+    if (/#!?(?:article|board)\//i.test(url.hash)) {
+      const [path, query = ''] = url.hash.split('?');
+      const params = new URLSearchParams(query);
+      if (page <= 1) params.delete('p'); else params.set('p', String(page));
+      const nextQuery = params.toString();
+      url.hash = `${path}${nextQuery ? `?${nextQuery}` : ''}`;
+    } else {
+      if (page <= 1) url.searchParams.delete('p'); else url.searchParams.set('p', String(page));
+    }
+    return url.href;
+  }
+
+  function getPagerData(kind) {
+    const current = currentPageNumber();
+    const currentKey = routeKey(location.href, kind);
+    if (!currentKey) return null;
+
+    const pages = new Map([[current, location.href]]);
+    let explicitPrev = '';
+    let explicitNext = '';
+
+    [...document.querySelectorAll('a[href]')]
+      .filter((a) => !a.closest('.bmui-pager, .bmui-floating-pager'))
+      .forEach((anchor) => {
+        const href = anchor.href;
+        if (!href || routeKey(href, kind) !== currentKey) return;
+        const label = text(anchor);
+        const page = pageFromUrl(href);
+        if (page >= 1) pages.set(page, href);
+        if (/上一页|上页|^<+$|^‹$|^←$/i.test(label)) explicitPrev = href;
+        if (/下一页|下页|^>+$|^›$|^→$/i.test(label)) explicitNext = href;
+      });
+
+    const pageText = text(document.body).match(/(?:分页|页码)\s*[：:]?\s*([\d\s<>›»]+)/i)?.[1] || '';
+    const textNumbers = [...pageText.matchAll(/\d+/g)].map((m) => Number(m[0])).filter((n) => n >= 1 && n < 10000);
+    const known = [...pages.keys(), ...textNumbers];
+    const last = known.length ? Math.max(...known) : current;
+
+    if (last <= 1 && !explicitPrev && !explicitNext && pages.size <= 1) return null;
+
+    return {
+      current,
+      last,
+      pages,
+      prev: explicitPrev || (current > 1 ? pages.get(current - 1) || makePageUrl(current - 1) : ''),
+      next: explicitNext || (current < last ? pages.get(current + 1) || makePageUrl(current + 1) : ''),
+      kind,
+    };
+  }
+
+  function pagerPages(current, last) {
+    if (last <= 7) return Array.from({ length: last }, (_, i) => i + 1);
+    const set = new Set([1, last, current - 2, current - 1, current, current + 1, current + 2]);
+    const values = [...set].filter((n) => n >= 1 && n <= last).sort((a, b) => a - b);
+    const result = [];
+    values.forEach((value, index) => {
+      if (index && value - values[index - 1] > 1) result.push('…');
+      result.push(value);
+    });
+    return result;
+  }
+
+  function makePageLink(label, href, className, disabled = false) {
+    const node = document.createElement(href ? 'a' : 'span');
+    node.className = className;
+    node.textContent = label;
+    if (href) node.href = href;
+    if (disabled) node.setAttribute('aria-disabled', 'true');
+    return node;
+  }
+
+  function makePager(data, extraClass = '') {
+    if (!data) return null;
+    const nav = document.createElement('nav');
+    nav.className = `bmui-pager ${extraClass}`.trim();
+    nav.setAttribute('aria-label', '分页导航');
+
+    nav.appendChild(makePageLink('← 上一页', data.prev, 'bmui-page-button', !data.prev));
+    pagerPages(data.current, data.last).forEach((page) => {
+      if (page === '…') {
+        const dots = document.createElement('span');
+        dots.className = 'bmui-page-ellipsis';
+        dots.textContent = '…';
+        nav.appendChild(dots);
+        return;
+      }
+      const link = makePageLink(String(page), page === data.current ? '' : (data.pages.get(page) || makePageUrl(page)), 'bmui-page-number');
+      if (page === data.current) link.setAttribute('aria-current', 'page');
+      nav.appendChild(link);
+    });
+    nav.appendChild(makePageLink('下一页 →', data.next, 'bmui-page-button', !data.next));
+    return nav;
+  }
+
+  function pagerSignature(data) {
+    return data ? [data.kind, data.current, data.last, data.prev, data.next].join('|') : '';
+  }
+
+  function makeFloatingPager(data) {
+    const existing = document.querySelector('.bmui-floating-pager');
+    const signature = pagerSignature(data);
+
+    if (!data || !isArticleRouteV6()) {
+      existing?.remove();
+      uiState.activePager = data;
+      return;
+    }
+
+    if (existing?.dataset.signature === signature) {
+      uiState.activePager = data;
+      return;
+    }
+
+    existing?.remove();
+    const dock = document.createElement('nav');
+    dock.className = 'bmui-floating-pager';
+    dock.dataset.signature = signature;
+    dock.setAttribute('aria-label', '快捷翻页');
+    dock.appendChild(makePageLink('←', data.prev, 'bmui-page-button', !data.prev));
+    const info = document.createElement('span');
+    info.className = 'bmui-page-info';
+    info.textContent = `${data.current} / ${data.last}`;
+    dock.appendChild(info);
+    dock.appendChild(makePageLink('→', data.next, 'bmui-page-button', !data.next));
+    document.body.appendChild(dock);
+    uiState.activePager = data;
+  }
+
+  function enhanceArticlePager() {
+    if (!isArticleRouteV6() || isNewFrontend()) {
+      document.querySelectorAll('.bmui-article-top-pager, .bmui-article-bottom-pager, .bmui-floating-pager').forEach((node) => node.remove());
+      uiState.activePager = null;
+      return;
+    }
+
+    const data = getPagerData('article');
+    const app = document.getElementById(ARTICLE_APP_ID);
+    if (!app || !data) {
+      makeFloatingPager(data);
+      return;
+    }
+
+    const signature = pagerSignature(data);
+    const existingTop = app.querySelector('.bmui-article-top-pager');
+    const existingBottom = app.querySelector('.bmui-article-bottom-pager');
+
+    if (existingTop?.dataset.signature === signature && existingBottom?.dataset.signature === signature) {
+      makeFloatingPager(data);
+      return;
+    }
+
+    existingTop?.remove();
+    existingBottom?.remove();
+    const toolbar = app.querySelector('.bcv-toolbar');
+    const comments = app.querySelector('.bcv-comments');
+    const bottom = app.querySelector('.bcv-bottom');
+    const topPager = makePager(data, 'bmui-article-top-pager');
+    const bottomPager = makePager(data, 'bmui-article-bottom-pager');
+    if (topPager) {
+      topPager.dataset.signature = signature;
+      toolbar?.insertAdjacentElement('afterend', topPager);
+    }
+    if (bottomPager) {
+      bottomPager.dataset.signature = signature;
+      if (bottom) bottom.insertAdjacentElement('beforebegin', bottomPager);
+      else comments?.insertAdjacentElement('afterend', bottomPager);
+    }
+    makeFloatingPager(data);
+  }
+
+  function ensureBackToTop() {
+    if (document.getElementById('bmui-back-to-top') || isNewFrontend()) return;
+    const button = document.createElement('button');
+    button.id = 'bmui-back-to-top';
+    button.type = 'button';
+    button.textContent = '↑';
+    button.title = '返回顶部';
+    button.setAttribute('aria-label', '返回顶部');
+    button.addEventListener('click', () => scrollTo({ top: 0, behavior: 'smooth' }));
+    document.body.appendChild(button);
+    const update = () => { button.dataset.visible = String(scrollY > 640); };
+    addEventListener('scroll', update, { passive: true });
+    update();
+  }
+
+  function runAll(force = false) {
+    syncShell();
+    if (isNewFrontend()) return;
+    renderBoard(force);
+    enhanceArticlePager();
+    ensureBackToTop();
+  }
+
+  function scheduleRun(force = false) {
+    clearTimeout(uiState.mutationTimer);
+    uiState.mutationTimer = setTimeout(() => runAll(force), 140);
+  }
+
+  function handleRoute() {
+    if (uiState.url === location.href) return;
+    uiState.url = location.href;
+    uiState.boardSignature = '';
+    uiState.boardOriginal = false;
+    document.getElementById(BOARD_APP_ID)?.remove();
+    document.querySelectorAll('.bmui-original-topic-table').forEach((node) => node.classList.remove('bmui-original-topic-table'));
+    scheduleRun(true);
+  }
+
+  document.addEventListener('keydown', (event) => {
+    const target = event.target;
+    const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable;
+
+    if (!typing && event.key === '/' && isBoardRoute()) {
+      const input = document.querySelector(`#${BOARD_APP_ID} .bmui-board-search input`);
+      if (input) {
+        event.preventDefault();
+        input.focus();
+      }
+      return;
+    }
+
+    if (!typing && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const data = uiState.activePager || getPagerData(isArticleRouteV6() ? 'article' : 'board');
+      const href = event.key === 'ArrowLeft' ? data?.prev : data?.next;
+      if (href) {
+        event.preventDefault();
+        location.href = href;
+      }
+    }
+  });
+
+  addEventListener('hashchange', handleRoute);
+  addEventListener('popstate', handleRoute);
+
+  if (typeof GM_registerMenuCommand === 'function') {
+    GM_registerMenuCommand('整站界面：切换浅色 / 深色', toggleTheme);
+    GM_registerMenuCommand('版面列表：卡片 / 列表', () => {
+      const current = getValue(PREF_BOARD_MODE, 'cards');
+      setValue(PREF_BOARD_MODE, current === 'cards' ? 'list' : 'cards');
+      renderBoard(true);
+    });
+    GM_registerMenuCommand('版面列表：舒适 / 紧凑', () => {
+      const current = getValue(PREF_BOARD_DENSITY, 'comfortable');
+      setValue(PREF_BOARD_DENSITY, current === 'compact' ? 'comfortable' : 'compact');
+      renderBoard(true);
+    });
+  }
+
+  function bootProductUi() {
+    runAll(true);
+    const observer = new MutationObserver((mutations) => {
+      const isOwnNode = (node) => node instanceof Element && (
+        node.id === BOARD_APP_ID ||
+        node.id === 'bmui-back-to-top' ||
+        node.matches('.bmui-pager, .bmui-floating-pager') ||
+        Boolean(node.closest(`#${BOARD_APP_ID}, .bmui-pager, .bmui-floating-pager`))
+      );
+
+      const meaningful = mutations.some((mutation) => {
+        if (mutation.target instanceof Element && mutation.target.closest(`#${BOARD_APP_ID}, .bmui-floating-pager, .bmui-pager`)) return false;
+        const changed = [...mutation.addedNodes, ...mutation.removedNodes];
+        return changed.some((node) => !isOwnNode(node));
+      });
+      if (meaningful) scheduleRun(false);
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+
+    setInterval(() => {
+      syncShell();
+      if (isBoardRoute() && !document.getElementById(BOARD_APP_ID)) renderBoard(true);
+      if (isArticleRouteV6()) enhanceArticlePager();
+    }, 1800);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootProductUi, { once: true });
+  } else {
+    bootProductUi();
+  }
+})();
