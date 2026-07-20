@@ -9,14 +9,14 @@
 // after board/id (e.g. .../article/reply/board/id), so both the action-last
 // and action-first shapes must be excluded, in both pathname and hash forms.
 // This test extracts the ACTUAL `isArticleRoute` function verbatim from
-// byr-modern-ui.js — it does not reimplement its routing logic.
+// byr-modern-ui.user.js — it does not reimplement its routing logic.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.js');
+const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.user.js');
 
 function extractFunctionSource(source, functionName) {
   const signature = new RegExp(`function\\s+${functionName}\\s*\\([^)]*\\)\\s*\\{`);

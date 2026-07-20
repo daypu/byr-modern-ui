@@ -7,7 +7,7 @@
 // firstArticlePageUrl() must rewrite that hash form into a direct,
 // fetchable /article/board/id pathname URL. This test extracts the ACTUAL
 // `firstArticlePageUrl`, `resolveThreadPosts`, and `parseTotalCommentCount`
-// functions verbatim from byr-modern-ui.js — it does not reimplement their
+// functions verbatim from byr-modern-ui.user.js — it does not reimplement their
 // logic.
 
 const test = require('node:test');
@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.js');
+const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.user.js');
 
 function extractFunctionSource(source, functionName) {
   const signature = new RegExp(`function\\s+${functionName}\\s*\\([^)]*\\)\\s*\\{`);

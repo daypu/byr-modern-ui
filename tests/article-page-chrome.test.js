@@ -7,7 +7,7 @@
 // 3. resolvePagerLast() derives the last page ONLY from real page numbers.
 //    The old body-text heuristic concatenated adjacent pager anchors
 //    (<a>1</a><a>2</a> -> "12") and invented a phantom page 12.
-// These tests extract the ACTUAL functions verbatim from byr-modern-ui.js —
+// These tests extract the ACTUAL functions verbatim from byr-modern-ui.user.js —
 // they do not reimplement their logic.
 
 const test = require('node:test');
@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.js');
+const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.user.js');
 
 function extractFunctionSource(source, functionName) {
   const signature = new RegExp(`function\\s+${functionName}\\s*\\([^)]*\\)\\s*\\{`);
