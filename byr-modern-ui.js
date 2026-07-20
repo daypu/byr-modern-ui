@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         北邮人论坛 · Modern UI（整站现代化版）
 // @namespace    https://bbs.byr.cn/
-// @version      6.2.6
+// @version      6.3.0
 // @description  将经典论坛升级为现代产品 UI；严格提取主题标题，并为原生回复表单增加可同步的匿名回复开关。
 // @author       ChatGPT
 // @match        https://bbs.byr.cn/*
@@ -314,6 +314,11 @@ html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
   border-color: color-mix(in srgb, var(--bcv-primary) 18%, transparent);
   background: var(--bcv-primary-soft);
   color: var(--bcv-primary);
+}
+
+#${APP_ID} a.bcv-home {
+  color: var(--bcv-text-2) !important;
+  text-decoration: none !important;
 }
 
 /* 主帖：独立但克制，避免大卡片感。 */
@@ -1741,6 +1746,31 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return Math.max(0, totalPosts - 1);
   }
 
+  function boardHomeUrl(urlLike) {
+    let url;
+    try {
+      url = new URL(urlLike);
+    } catch {
+      return '';
+    }
+
+    const hashMatch = url.hash.match(/^#!?article\/([^/?#]+)\//i);
+    if (hashMatch) return `${url.origin}/#!board/${hashMatch[1]}`;
+
+    const pathMatch = url.pathname.match(/(?:^|\/)article\/([^/?#]+)\//i);
+    return pathMatch ? `${url.origin}/board/${pathMatch[1]}` : '';
+  }
+
+  function isArticleChromeText(value) {
+    const compact = String(value || '').replace(/\s+/g, ' ').trim();
+    if (!compact || compact.length > 160) return false;
+
+    if (/分享到\s*[：:]/.test(compact)) return true;
+    if (/(?:贴数|文章数)\s*[：:]\s*\d+/.test(compact) && /分页\s*[：:]/.test(compact)) return true;
+    if (/^分页\s*[：:]/.test(compact)) return true;
+    return /^跳(?:转)?$/.test(compact);
+  }
+
   function getFloor(post, index) {
     const explicit = getExplicitFloor(post);
     if (explicit) return explicit === 1 ? '楼主' : `${explicit} 楼`;
@@ -2153,6 +2183,27 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const toolbar = document.createElement('div');
     toolbar.className = 'bcv-toolbar';
 
+    const homeUrl = boardHomeUrl(location.href);
+    if (homeUrl) {
+      const home = document.createElement('a');
+      home.className = 'bcv-button bcv-home';
+      home.href = homeUrl;
+      home.textContent = '版面首页';
+      home.setAttribute('aria-label', '返回版面首页');
+      home.addEventListener('click', (event) => {
+        const plainLeftClick = event.button === 0 &&
+          !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+        if (!plainLeftClick) return;
+
+        // 站内 SPA 会代理拦截锚点点击，异常时会吞掉跳转，
+        // 因此普通左键点击改为显式导航，保证首页按钮始终可用。
+        event.preventDefault();
+        event.stopPropagation();
+        location.href = homeUrl;
+      });
+      toolbar.appendChild(home);
+    }
+
     const title = document.createElement('div');
     title.className = 'bcv-toolbar-title';
     title.textContent = '评论区';
@@ -2442,6 +2493,16 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     });
   }
 
+  function collectArticleChromeNodes(root = document) {
+    const candidates = [...root.querySelectorAll('div, p, form, span, table, ul, ol')]
+      .filter((node) => !node.closest(`#${APP_ID}`))
+      .filter((node) => !node.closest('table.article, .a-wrap, .a-content-wrap'))
+      .filter((node) => !node.querySelector('table.article, .a-wrap, .a-content-wrap, textarea'))
+      .filter((node) => isArticleChromeText(nodeText(node)));
+
+    return candidates.filter((node) => !candidates.some((other) => other !== node && other.contains(node)));
+  }
+
   function hideOriginal(posts) {
     posts.forEach((post) => post.classList.add(ORIGINAL_CLASS));
   }
@@ -2507,6 +2568,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const signature = postsSignature(nodes);
     if (!force && document.getElementById(APP_ID) && signature === state.lastSignature) {
       hideOriginal(nodes);
+      hideOriginal(collectArticleChromeNodes());
       setPreloading(false);
       return true;
     }
@@ -2577,6 +2639,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
       parent.insertBefore(app, nodes[0]);
       hideOriginal(nodes);
+      hideOriginal(collectArticleChromeNodes());
       filterComments();
       state.lastSignature = signature;
       setPreloading(false);
@@ -3791,6 +3854,11 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     return url.href;
   }
 
+  function resolvePagerLast(pageNumbers, current) {
+    const known = pageNumbers.filter((value) => Number.isInteger(value) && value >= 1);
+    return known.length ? Math.max(...known) : Math.max(1, current);
+  }
+
   function getPagerData(kind) {
     const current = currentPageNumber();
     const currentKey = routeKey(location.href, kind);
@@ -3812,10 +3880,9 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
         if (/下一页|下页|^>+$|^›$|^→$/i.test(label)) explicitNext = href;
       });
 
-    const pageText = text(document.body).match(/(?:分页|页码)\s*[：:]?\s*([\d\s<>›»]+)/i)?.[1] || '';
-    const textNumbers = [...pageText.matchAll(/\d+/g)].map((m) => Number(m[0])).filter((n) => n >= 1 && n < 10000);
-    const known = [...pages.keys(), ...textNumbers];
-    const last = known.length ? Math.max(...known) : current;
+    // 原生分页条的相邻页码链接 textContent 会直接拼接（<a>1</a><a>2</a>
+    // 变成 "12"），因此绝不能从整页文本里扫数字，只信任真实锚点页号。
+    const last = resolvePagerLast([...pages.keys()], current);
 
     if (last <= 1 && !explicitPrev && !explicitNext && pages.size <= 1) return null;
 
