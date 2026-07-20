@@ -1712,17 +1712,33 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   function firstArticlePageUrl(urlLike) {
     const url = new URL(urlLike);
 
-    if (url.hash.includes('?')) {
-      const [route, query = ''] = url.hash.split('?');
-      const params = new URLSearchParams(query);
+    // 哈希路由（#!article/board/id）的片段永远不会随 HTTP 请求发出，
+    // 所以必须先把它换成可直接抓取的 /article/board/id 路径 URL，
+    // 否则 recoverFirstPagePost() 拿到的响应会退回站点首页。
+    const hashRoute = url.hash.match(/^#!?article\/([^/?#]+)\/([^/?#]+)/i);
+    if (hashRoute) {
+      const [, board, id] = hashRoute;
+      const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
+      const params = new URLSearchParams(hashQuery);
       params.delete('p');
-      const nextQuery = params.toString();
-      url.hash = nextQuery ? `${route}?${nextQuery}` : route;
-    } else {
-      url.searchParams.delete('p');
+
+      const rebuilt = new URL(`/article/${board}/${id}`, url.origin);
+      rebuilt.search = params.toString();
+      return rebuilt.href;
     }
 
+    url.searchParams.delete('p');
     return url.href;
+  }
+
+  function parseTotalCommentCount(value) {
+    const match = String(value || '').match(/(?:贴数|文章数)\s*[：:]\s*(\d+)/);
+    if (!match) return null;
+
+    const totalPosts = Number(match[1]);
+    if (!Number.isInteger(totalPosts) || totalPosts < 0) return null;
+
+    return Math.max(0, totalPosts - 1);
   }
 
   function getFloor(post, index) {
@@ -2519,10 +2535,15 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       state.ownerKey = threadPost?.author?.key || '';
       const threadTitle = findDocumentTitle(threadPost?.source ?? null, threadPost?.header?.title ?? '');
 
+      // 用原生文档里的贴数/文章数标签算出全帖真实回复总数；标签缺失或
+      // 无法解析时才退回本页 comments.length（分页场景下会偏小）。
+      const totalCommentCount = parseTotalCommentCount(nodeText(document.body));
+      const displayCommentCount = totalCommentCount === null ? comments.length : totalCommentCount;
+
       const app = document.createElement('main');
       app.id = APP_ID;
       app.setAttribute('aria-label', '现代评论区视图');
-      app.appendChild(makeToolbar(comments.length));
+      app.appendChild(makeToolbar(displayCommentCount));
       app.appendChild(threadPost ? makeThread(threadPost, threadTitle) : makeUnavailableThread(threadTitle));
 
       const sectionHead = document.createElement('div');
@@ -2530,7 +2551,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       const heading = document.createElement('h2');
       heading.textContent = '全部评论';
       const count = document.createElement('span');
-      count.textContent = `${comments.length} 条`;
+      count.textContent = `${displayCommentCount} 条`;
       sectionHead.append(heading, count);
       app.appendChild(sectionHead);
 
