@@ -4,7 +4,7 @@
 // (a post time like "18:04:23" or a post date like "2026-07-13") instead of
 // the real article title link inside the same row.
 // This test evaluates the ACTUAL `text`, `articleHref`, and `topicAnchorIn`
-// functions extracted verbatim from byr-product-ui.js — it does not
+// functions extracted verbatim from byr-modern-ui.js — it does not
 // reimplement their filter/sort logic.
 
 const test = require('node:test');
@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SOURCE_PATH = path.join(__dirname, 'byr-product-ui.js');
+const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.js');
 
 function extractFunctionSource(source, functionName) {
   const signature = new RegExp(`function\\s+${functionName}\\s*\\([^)]*\\)\\s*\\{`);

@@ -5,7 +5,7 @@
 // unconditionally, so on page 2+ the first *reply* on that page gets
 // rendered as the thread starter instead of the actual original post.
 // This test extracts the ACTUAL `firstArticlePageUrl` and `resolveThreadPosts`
-// functions verbatim from byr-product-ui.js — it does not reimplement their
+// functions verbatim from byr-modern-ui.js — it does not reimplement their
 // logic.
 
 const test = require('node:test');
@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SOURCE_PATH = path.join(__dirname, 'byr-product-ui.js');
+const SOURCE_PATH = path.join(__dirname, '..', 'byr-modern-ui.js');
 
 function extractFunctionSource(source, functionName) {
   const signature = new RegExp(`function\\s+${functionName}\\s*\\([^)]*\\)\\s*\\{`);
