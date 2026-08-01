@@ -4304,6 +4304,19 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       return;
     }
 
+    // Escape 清空并退出搜索。此前没有任何键盘途径可以撤销筛选：输入框虽是
+    // type=search，但 WebKit 自带的清除按钮被右侧的 “/” 键帽盖住了。
+    if (event.key === 'Escape' && plainKey) {
+      const input = document.querySelector(`#${BOARD_APP_ID} .bmui-board-search input`);
+      if (input && (document.activeElement === input || input.value)) {
+        event.preventDefault();
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.blur();
+      }
+      return;
+    }
+
     if (!typing && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       // Shift + 方向键是系统级的“扩展选区”快捷键。只要页面里已经存在
       // 选区或插入符，就必须让位给浏览器，否则用户划词引用时会被直接
