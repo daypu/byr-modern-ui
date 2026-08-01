@@ -1847,6 +1847,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       const label = normalizeActionLabel(nodeText(source), source.href);
       const key = `${source.href}|${label}`;
       if (!source.href || !label || seen.has(key)) continue;
+      if (!isSafeUrl(source.href)) continue;
       seen.add(key);
 
       const link = document.createElement('a');
@@ -2123,7 +2124,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     line.className = 'bcv-author-line';
 
     let name;
-    if (postData.author.link) {
+    if (postData.author.link && isSafeUrl(postData.author.link)) {
       name = document.createElement('a');
       name.href = postData.author.link;
     } else {
@@ -3648,9 +3649,25 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     return numbers.length ? numbers[numbers.length - 1] : null;
   }
 
+  /**
+   * 与 IIFE A 中的同名函数保持一致（两个 IIFE 作用域独立）。
+   * 主题卡片的 href 会被写进 <a> 并在整卡点击时赋给 location.href，
+   * javascript: 一旦混进来就会直接执行。
+   */
+  function isSafeUrl(value) {
+    const raw = String(value ?? '')
+      .replace(/[\u0000-\u0020\u007f]/g, '')
+      .trim();
+
+    if (!raw) return false;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(raw)) return true;
+    return /^(?:https?|mailto|tel):/i.test(raw);
+  }
+
   function parseTopic(row, index) {
     const titleAnchor = topicAnchorIn(row);
     if (!titleAnchor) return null;
+    if (!isSafeUrl(titleAnchor.href)) return null;
     const rawTitle = text(titleAnchor);
     if (!rawTitle) return null;
 
@@ -3829,6 +3846,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     actions.className = 'bmui-board-actions';
 
     findBoardActions().forEach((source, index) => {
+      if (!isSafeUrl(source.href)) return;
       const link = document.createElement('a');
       link.className = `bmui-action-link${index === 0 ? ' bmui-primary-action' : ''}`;
       link.href = source.href;
@@ -4004,10 +4022,11 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   }
 
   function makePageLink(label, href, className, disabled = false) {
-    const node = document.createElement(href ? 'a' : 'span');
+    const safeHref = href && isSafeUrl(href) ? href : '';
+    const node = document.createElement(safeHref ? 'a' : 'span');
     node.className = className;
     node.textContent = label;
-    if (href) node.href = href;
+    if (safeHref) node.href = safeHref;
     if (disabled) node.setAttribute('aria-disabled', 'true');
     return node;
   }
@@ -4173,7 +4192,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
       const data = uiState.activePager || getPagerData(isArticleRouteV6() ? 'article' : 'board');
       const href = event.key === 'ArrowLeft' ? data?.prev : data?.next;
-      if (href) {
+      if (href && isSafeUrl(href)) {
         event.preventDefault();
         location.href = href;
       }
