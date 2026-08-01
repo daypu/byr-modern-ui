@@ -2147,7 +2147,10 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       rawTime: header.time,
       floor: getFloor(post, index),
       actions: getActions(post),
-      fingerprint: `${author.key}|${header.time}|${compactText.slice(0, 240)}`,
+      // 楼层号（来自 .a-pos/.a-floor 或 a[name] 锚点）在同一帖内唯一，是最
+      // 可靠的身份标识。仅凭“作者+时间+正文前 240 字”会让同一人在同一分钟
+      // 内发的两条“+1”“同问”撞成一条，后一条被 dedupePosts 静默丢弃。
+      fingerprint: `${getExplicitFloor(post) || ''}|${author.key}|${header.time}|${compactText.slice(0, 240)}`,
     };
   }
 
