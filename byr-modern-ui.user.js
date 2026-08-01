@@ -1940,6 +1940,27 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       link.target = source.target || '_self';
       link.rel = source.rel || '';
       link.textContent = label;
+
+      // 赞 / 踩 这类操作是绑在原始锚点上的 JS 事件，href 往往只是 "#"。
+      // 克隆出的新 <a> 只带走了 href，不会带走监听器，点下去只是跳到页面
+      // 顶部——看起来就是「点了没反应」。把普通左键点击转发给原始锚点，
+      // 由论坛自己的逻辑去发请求。带修饰键的点击（新标签页打开）保持原生行为。
+      link.addEventListener('click', (event) => {
+        const plainLeftClick = event.button === 0 &&
+          !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+        if (!plainLeftClick || !source.isConnected) return;
+
+        event.preventDefault();
+        source.click();
+
+        // 投票会就地改写原始节点里的计数，回抄一次让新界面跟上。
+        window.setTimeout(() => {
+          if (!source.isConnected) return;
+          const next = normalizeActionLabel(nodeText(source), source.href);
+          if (next && next !== link.textContent) link.textContent = next;
+        }, 600);
+      });
+
       result.push(link);
 
       if (result.length >= 4) break;
