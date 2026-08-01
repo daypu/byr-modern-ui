@@ -2943,6 +2943,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     boardOriginal: false,
     mutationTimer: 0,
     activePager: null,
+    backToTopAbort: null,
   };
 
   const getValue = (key, fallback) => {
@@ -3553,6 +3554,9 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   function teardownShell() {
     const root = document.documentElement;
     root?.classList.remove(SHELL_CLASS, 'bmui-board-original');
+
+    uiState.backToTopAbort?.abort();
+    uiState.backToTopAbort = null;
 
     document.getElementById(BOARD_APP_ID)?.remove();
     document.getElementById('bmui-back-to-top')?.remove();
@@ -4202,16 +4206,24 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   function ensureBackToTop() {
     if (document.getElementById('bmui-back-to-top') || isNewFrontend()) return;
+
+    // 按钮挂在 document.body 上，站点的 SPA 换页会把它一并清掉。此前每次
+    // 重建都会再往 window 上挂一个 scroll 监听且从不解绑，旧闭包还会把已
+    // 脱离文档的按钮一直留在内存里，长会话中无上界累积。
+    uiState.backToTopAbort?.abort();
+    const controller = new AbortController();
+    uiState.backToTopAbort = controller;
+
     const button = document.createElement('button');
     button.id = 'bmui-back-to-top';
     button.type = 'button';
     button.textContent = '↑';
     button.title = '返回顶部';
     button.setAttribute('aria-label', '返回顶部');
-    button.addEventListener('click', () => scrollTo({ top: 0, behavior: 'smooth' }));
+    button.addEventListener('click', () => scrollTo({ top: 0, behavior: 'smooth' }), { signal: controller.signal });
     document.body.appendChild(button);
     const update = () => { button.dataset.visible = String(scrollY > 640); };
-    addEventListener('scroll', update, { passive: true });
+    addEventListener('scroll', update, { passive: true, signal: controller.signal });
     update();
   }
 
