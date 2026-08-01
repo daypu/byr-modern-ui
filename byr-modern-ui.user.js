@@ -1870,9 +1870,16 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       return true;
     }
 
+    // 多个时间点本身不足以判定为元数据：“9:30 和 18:00 的地铁哪个人少”
+    // 是正常的拼车/球局标题。只有剥掉时间后几乎不剩实义内容时，才认为
+    // 这一串是版面表格里漏出来的时间列。
+    const withoutTimes = title
+      .replace(/(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?=\s|$)/g, ' ')
+      .replace(/[\d\s:：#_.@/\\-]/g, '');
+
     if (
       /^\d{1,2}:\d{2}(?::\d{2})?(?:\s+作者\b[\s\S]*)?$/i.test(title) ||
-      timeTokens.length >= 2
+      (timeTokens.length >= 2 && withoutTimes.length < 2)
     ) {
       return true;
     }
