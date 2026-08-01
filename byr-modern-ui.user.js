@@ -45,6 +45,7 @@
     preloadTimer: 0,
     booted: false,
     replyBinding: null,
+    lastOffFlag: '',
   };
 
   const darkMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -124,6 +125,20 @@
     // 否则要等对方 1800ms 的轮询才跟上，造成两段式闪烁。
     root.dataset.bmuiTheme = theme;
     root.dataset.bcv4Quotes = state.collapseQuotes ? 'collapsed' : 'expanded';
+    // 把“用户要求看原版”这一意图公开到 DOM 上。整站外壳是另一个独立的
+    // IIFE，读不到这里的内存状态；没有这个标记，「临时原版」和「持久停用」
+    // 就只能摘掉帖子视图，外壳样式、悬浮翻页器和回到顶部按钮会照旧存在，
+    // 甚至在 1.8 秒后被轮询重新装回来。
+    if (!state.enabled || state.temporaryOriginal) root.dataset.bcv4Off = '1';
+    else delete root.dataset.bcv4Off;
+
+    // 仅在“是否显示原版”真正翻转时广播，让整站外壳立刻跟进；否则要等它
+    // 1.8 秒的轮询，用户会看到外壳延迟退场。
+    const offFlag = root.dataset.bcv4Off || '';
+    if (offFlag !== state.lastOffFlag) {
+      state.lastOffFlag = offFlag;
+      document.dispatchEvent(new CustomEvent('bcv4:statechange'));
+    }
     if (!shouldRender()) root.classList.remove(PRELOAD_CLASS);
   }
 
@@ -3522,10 +3537,38 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   ensureViewport();
 
+  /**
+   * 用户是否要求看原版界面。
+   * 「临时原版」按钮与 Alt+Shift+C 只改帖子视图那个 IIFE 的内存状态，会在
+   * documentElement 上留下 data-bcv4-off；「持久停用」写的是 bcv4-enabled。
+   * 两者都必须让整站外壳一起退场，否则用户点了“原版”却还是拿到被改写的
+   * 背景、字体和原生表单控件。
+   */
+  function shellDisabled() {
+    if (document.documentElement?.dataset.bcv4Off === '1') return true;
+    return getValue('bcv4-enabled', true) === false;
+  }
+
+  /** 移除整站外壳注入的所有节点与根类，把页面还给论坛。 */
+  function teardownShell() {
+    const root = document.documentElement;
+    root?.classList.remove(SHELL_CLASS, 'bmui-board-original');
+
+    document.getElementById(BOARD_APP_ID)?.remove();
+    document.getElementById('bmui-back-to-top')?.remove();
+    document.querySelectorAll('.bmui-floating-pager, .bmui-article-top-pager, .bmui-article-bottom-pager')
+      .forEach((node) => node.remove());
+    document.querySelectorAll('.bmui-original-topic-table')
+      .forEach((node) => node.classList.remove('bmui-original-topic-table'));
+
+    uiState.boardSignature = '';
+    uiState.activePager = null;
+  }
+
   function syncShell() {
     const root = document.documentElement;
-    if (!root || isNewFrontend()) {
-      root?.classList.remove(SHELL_CLASS, 'bmui-board-original');
+    if (!root || isNewFrontend() || shellDisabled()) {
+      teardownShell();
       return;
     }
     root.classList.add(SHELL_CLASS);
@@ -4174,7 +4217,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   function runAll(force = false) {
     syncShell();
-    if (isNewFrontend()) return;
+    if (isNewFrontend() || shellDisabled()) return;
     renderBoard(force);
     enhanceArticlePager();
     ensureBackToTop();
@@ -4229,6 +4272,12 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   addEventListener('hashchange', handleRoute);
   addEventListener('popstate', handleRoute);
 
+  // 帖子视图切换「临时原版」/「持久停用」时立即跟进，不必等 1800ms 轮询。
+  document.addEventListener('bcv4:statechange', () => {
+    syncShell();
+    if (!shellDisabled() && !isNewFrontend()) scheduleRun(true);
+  });
+
   // auto 主题此前只靠 1800ms 轮询感知系统深浅色切换，而帖子视图是即时
   // 响应的，于是系统在日落自动切换时会出现长达 1.8 秒的两段式闪烁。
   window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -4271,6 +4320,9 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
     setInterval(() => {
       syncShell();
+      // 用户要求原版时，这里必须停手。此前这个轮询会在 1.8 秒后把
+      // 悬浮翻页器和回到顶部按钮重新装回“原版”页面上。
+      if (shellDisabled() || isNewFrontend()) return;
       if (isBoardRoute() && !document.getElementById(BOARD_APP_ID)) renderBoard(true);
       if (isArticleRouteV6()) enhanceArticlePager();
     }, 1800);
