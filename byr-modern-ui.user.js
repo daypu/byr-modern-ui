@@ -3639,14 +3639,17 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
     const cells = [...row.querySelectorAll('td')];
     const titleCell = titleAnchor.closest('td');
-    const numbers = cells
-      .filter((cell) => cell !== titleCell)
+    const titleIndex = cells.indexOf(titleCell);
+
+    // 只看标题列之后的单元格，跳过行首可能存在的序号列；经典版面表格的
+    // 列序是 标题｜作者｜回复｜浏览｜日期，因此回复数是其后的第一个纯数字
+    // 单元格，取最后一个会拿到浏览数。
+    const numbers = (titleIndex >= 0 ? cells.slice(titleIndex + 1) : cells)
       .map((cell) => text(cell))
       .filter((value) => /^\d{1,6}$/.test(value))
-      .map(Number)
-      .filter((value) => value >= 0 && value < 100000);
+      .map(Number);
 
-    return numbers.length ? numbers[numbers.length - 1] : null;
+    return numbers.length ? numbers[0] : null;
   }
 
   /**
