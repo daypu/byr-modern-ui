@@ -22,7 +22,7 @@
 脚本为单文件 [`byr-modern-ui.user.js`](byr-modern-ui.user.js)，测试基于 Node 内置测试运行器，直接从源码提取函数验证，无需依赖：
 
 ```bash
-node --test tests/
+node --test "tests/*.test.js"
 ```
 
 ## 反馈
