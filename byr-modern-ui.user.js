@@ -2288,6 +2288,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       }
     );
 
+    // 楼主身份没能确定时这个开关点了不会有任何反应，直接禁用并说明原因。
+    if (!state.ownerKey) {
+      ownerButton.disabled = true;
+      ownerButton.title = '无法确定楼主身份，暂不可用';
+    }
+
     const quoteButton = makeButton(
       state.collapseQuotes ? '展开引用' : '折叠引用',
       state.collapseQuotes,
@@ -2552,8 +2558,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const app = document.getElementById(APP_ID);
     if (!app) return;
 
+    // 楼主身份未知时（第 2 页及以后首页回捞失败），每条评论的 authorKey
+    // 都不等于空串，逐条比较会把整个列表隐藏干净。此时只能全部显示。
+    const canFilter = state.onlyOwner && Boolean(state.ownerKey);
+
     app.querySelectorAll('.bcv-comment').forEach((comment) => {
-      comment.hidden = state.onlyOwner && comment.dataset.authorKey !== state.ownerKey;
+      comment.hidden = canFilter && comment.dataset.authorKey !== state.ownerKey;
     });
   }
 
