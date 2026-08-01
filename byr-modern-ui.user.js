@@ -4284,9 +4284,18 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   document.addEventListener('keydown', (event) => {
     const target = event.target;
-    const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable;
+    // isComposing：中文用户在拼音候选窗里敲的每一个键都会派发 keydown，
+    // 拦截它们会直接打断输入法。<select> 的首字母跳转同理不能抢。
+    if (event.isComposing || event.keyCode === 229) return;
 
-    if (!typing && event.key === '/' && isBoardRoute()) {
+    const typing = target instanceof HTMLInputElement
+      || target instanceof HTMLTextAreaElement
+      || target instanceof HTMLSelectElement
+      || target?.isContentEditable;
+
+    const plainKey = !event.ctrlKey && !event.metaKey && !event.altKey;
+
+    if (!typing && plainKey && event.key === '/' && isBoardRoute()) {
       const input = document.querySelector(`#${BOARD_APP_ID} .bmui-board-search input`);
       if (input) {
         event.preventDefault();
