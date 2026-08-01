@@ -2577,7 +2577,13 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     }
 
     const nodes = collectPostNodes();
-    if (!nodes.length) return false;
+    if (!nodes.length) {
+      // 文档已经加载完却仍然找不到帖子节点（被删帖、无权限、版面改版），
+      // 就是确定性失败，必须立刻放掉遮罩，而不是让用户对着空白页等
+      // 8 秒兜底超时。仍在加载中时才继续等待。
+      if (document.readyState === 'complete') setPreloading(false);
+      return false;
+    }
 
     const signature = postsSignature(nodes);
     if (!force && document.getElementById(APP_ID) && signature === state.lastSignature) {
@@ -2591,7 +2597,11 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const requestedUrl = location.href;
     try {
       const parsed = dedupePosts(nodes.map(parsePost).filter(Boolean));
-      if (!parsed.length) return false;
+      if (!parsed.length) {
+        // 找到了帖子节点却一条都解析不出来：确定性失败，还原原生页面。
+        setPreloading(false);
+        return false;
+      }
 
       const pageNumber = getPageNumber();
       const recoveredOriginal = pageNumber > 1
@@ -2649,7 +2659,11 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       if (bottom) app.appendChild(bottom);
 
       const parent = nodes[0].parentNode;
-      if (!parent) return false;
+      if (!parent) {
+        // 插入点在解析期间被站点脚本摘走了，无处挂载，还原原生页面。
+        setPreloading(false);
+        return false;
+      }
 
       parent.insertBefore(app, nodes[0]);
       hideOriginal(nodes);
