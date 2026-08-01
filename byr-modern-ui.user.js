@@ -497,7 +497,6 @@ html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
   font-size: 14.5px;
   line-height: 1.66;
   overflow-x: auto;
-  overflow-y: visible;
   overflow-wrap: anywhere;
   word-break: break-word;
   overscroll-behavior-inline: contain;
@@ -731,32 +730,30 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   line-height: 1.56;
 }
 
-/* 操作栏减弱，悬停时才突出。 */
+/* 操作栏保持克制的配色与字号，但不再依赖悬停显形。 */
 #${APP_ID} .bcv-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 1px;
-  margin-top: 4px;
+  gap: 4px;
+  margin-top: 5px;
 }
 
 #${APP_ID} .bcv-action {
   display: inline-flex;
   align-items: center;
-  min-height: 20px;
-  padding: 1px 5px;
-  border-radius: 5px;
+  /* 原来是 20px 高、1px 间距，低于可用的最小点击尺寸，相邻按钮几乎贴在
+     一起，很容易点错。24px 是下限；字号与配色维持不变。 */
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 6px;
   color: var(--bcv-muted) !important;
   font-size: 10.5px;
   font-weight: 620;
   line-height: 1;
-  opacity: .72;
-  transition: background-color .12s ease, color .12s ease, opacity .12s ease;
-}
-
-#${APP_ID} .bcv-comment:hover .bcv-action,
-#${APP_ID} .bcv-action:hover {
-  opacity: 1;
+  /* 此前是 opacity: .72，只有 hover 才变清晰。触屏没有 hover，
+     回复 / 赞 / 踩 会永远显示成半透明，看着像被禁用。 */
+  transition: background-color .12s ease, color .12s ease;
 }
 
 #${APP_ID} .bcv-action:hover {
@@ -908,8 +905,11 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     border-radius: 6px;
   }
 
-  #${APP_ID} .bcv-comment-time {
-    display: none;
+  /* 此前窄屏直接 display:none 把时间戳整个抹掉，等于凭空丢一条信息。
+     改为允许头部换行，时间和楼层挤不下时另起一行而不是消失。 */
+  #${APP_ID} .bcv-comment-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
 
   #${APP_ID} .bcv-comment .bcv-content {
