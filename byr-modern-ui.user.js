@@ -3269,7 +3269,7 @@ html.${SHELL_CLASS} .b-content button {
   box-shadow: var(--bmui-shadow-sm);
   background: color-mix(in srgb, var(--bmui-surface) 97%, var(--bmui-primary-soft));
 }
-.bmui-topic-card:focus-visible {
+.bmui-topic-card:focus-within {
   outline: 3px solid color-mix(in srgb, var(--bmui-primary) 25%, transparent);
   outline-offset: 2px;
 }
@@ -3820,10 +3820,8 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   function makeTopicCard(topic) {
     const card = document.createElement('article');
     card.className = 'bmui-topic-card';
-    card.tabIndex = 0;
     card.dataset.unread = String(topic.unread);
     card.dataset.search = `${topic.title} ${topic.author} ${topic.latestAuthor}`.toLowerCase();
-    card.setAttribute('aria-label', `打开主题：${topic.title}`);
 
     const badges = document.createElement('div');
     badges.className = 'bmui-topic-badges';
@@ -3864,16 +3862,15 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     if (topic.badges.length) card.appendChild(badges);
     card.append(title, meta);
 
-    const open = (event) => {
+    // 卡片本身不再是焦点目标：内部的标题链接才是唯一 tab 停靠点，也是
+    // 屏幕阅读器读到的可访问名称。此前卡片是带 tabIndex 的 <article>，
+    // 既没有 role，又和内部链接构成两个停靠点（20 条主题要按 40 多次
+    // Tab），还拦截了空格键，导致焦点落在卡片上时无法翻页滚动。
+    card.addEventListener('click', (event) => {
+      // 让位给内部链接/按钮，以及“新标签页打开”这类修饰键手势。
       if (event.target.closest('a, button')) return;
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       location.href = topic.href;
-    };
-    card.addEventListener('click', open);
-    card.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        location.href = topic.href;
-      }
     });
     return card;
   }
