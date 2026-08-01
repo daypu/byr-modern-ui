@@ -4082,6 +4082,14 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     }
 
     if (!typing && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      // Shift + 方向键是系统级的“扩展选区”快捷键。只要页面里已经存在
+      // 选区或插入符，就必须让位给浏览器，否则用户划词引用时会被直接
+      // 翻页，选区与滚动位置一并丢失。
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      const selection = window.getSelection?.();
+      if (selection && selection.rangeCount > 0 && selection.anchorNode) return;
+
       const data = uiState.activePager || getPagerData(isArticleRouteV6() ? 'article' : 'board');
       const href = event.key === 'ArrowLeft' ? data?.prev : data?.next;
       if (href) {
