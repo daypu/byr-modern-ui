@@ -1418,6 +1418,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     ].join(','))?.forEach((node) => node.remove());
 
     removeFeaturedReplyBlock(clone);
+    stripUnsafeMarkup(clone);
     stripLeadingBbsHeader(clone);
     stripTrailingSource(clone);
     sanitizeLegacyLayout(clone);
@@ -1474,6 +1475,54 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     }
 
     return false;
+  }
+
+  /**
+   * 判断抓取来的 URL 是否可以安全地写回新 UI。
+   * 相对地址一律放行；带协议的只放行 http/https/mailto/tel。
+   * javascript: 与 vbscript: 一旦被复制到 <a href> 或赋给 location.href
+   * 就会直接执行。
+   */
+  function isSafeUrl(value, allowDataImage = false) {
+    const raw = String(value ?? '')
+      .replace(/[\u0000-\u0020\u007f]/g, '')
+      .trim();
+
+    if (!raw) return false;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(raw)) return true;
+    if (/^(?:https?|mailto|tel):/i.test(raw)) return true;
+
+    return allowDataImage && /^data:image\/(?:png|jpe?g|gif|webp|bmp);/i.test(raw);
+  }
+
+  /**
+   * 论坛正文是被 cloneNode(true) 整段搬进新 UI 的。cloneNode 不会复制
+   * addEventListener 注册的监听器，但会原样保留 onclick / onerror 这类
+   * 内联属性；只删掉 <script> 元素并不足以阻止 <img src=x onerror=...>
+   * 在插入文档时触发。
+   */
+  function stripUnsafeMarkup(root) {
+    if (!root) return;
+
+    [root, ...root.querySelectorAll('*')].forEach((node) => {
+      if (!node?.attributes) return;
+
+      [...node.attributes].forEach((attribute) => {
+        const name = attribute.name.toLowerCase();
+
+        if (name.startsWith('on') || name === 'srcdoc') {
+          node.removeAttribute(attribute.name);
+          return;
+        }
+
+        if (!['href', 'src', 'xlink:href', 'action', 'formaction'].includes(name)) return;
+
+        const allowDataImage = name === 'src' || name === 'xlink:href';
+        if (!isSafeUrl(attribute.value, allowDataImage)) {
+          node.removeAttribute(attribute.name);
+        }
+      });
+    });
   }
 
   function sanitizeLegacyLayout(root) {
