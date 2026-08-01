@@ -170,6 +170,7 @@ html.${ROOT_CLASS} {
   --bcv-line: #e4e8ee;
   --bcv-line-strong: #d7dde6;
   --bcv-primary: #245eb7;
+  --bcv-on-primary: #ffffff;
   --bcv-primary-soft: #edf4ff;
   --bcv-owner: #8a5c14;
   --bcv-owner-soft: #fff4d9;
@@ -189,6 +190,8 @@ html.${ROOT_CLASS}[data-bcv4-theme="dark"] {
   --bcv-line: #2a323d;
   --bcv-line-strong: #36404d;
   --bcv-primary: #8bb3ff;
+  /* 深色下主色变浅，前景必须转深色，否则白字压浅蓝只有约 1.9:1 对比度。 */
+  --bcv-on-primary: #10203a;
   --bcv-primary-soft: #213455;
   --bcv-owner: #efc66f;
   --bcv-owner-soft: #3a301e;
@@ -847,12 +850,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   padding: 5px 13px;
   border-color: var(--bcv-primary);
   background: var(--bcv-primary);
-  color: #fff;
+  color: var(--bcv-on-primary);
 }
 
 #${APP_ID} .bcv-primary:hover {
   background: color-mix(in srgb, var(--bcv-primary) 88%, #000);
-  color: #fff;
+  color: var(--bcv-on-primary);
 }
 
 @media (max-width: 680px) {
@@ -3011,6 +3014,7 @@ html.${SHELL_CLASS} {
   --bmui-line: #e3e8f0;
   --bmui-line-strong: #d5dce7;
   --bmui-primary: #245fc7;
+  --bmui-on-primary: #ffffff;
   --bmui-primary-strong: #164cae;
   --bmui-primary-soft: #edf4ff;
   --bmui-success: #16845b;
@@ -3034,6 +3038,8 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] {
   --bmui-line: #2a323d;
   --bmui-line-strong: #394352;
   --bmui-primary: #8bb4ff;
+  /* 同上：深色下当前页码是白字压浅蓝，几乎读不出自己在第几页。 */
+  --bmui-on-primary: #101d33;
   --bmui-primary-strong: #a8c8ff;
   --bmui-primary-soft: #203453;
   --bmui-success: #6fd6ae;
@@ -3229,7 +3235,7 @@ html.${SHELL_CLASS} .b-content button {
 .bmui-action-link.bmui-primary-action {
   border-color: var(--bmui-primary);
   background: var(--bmui-primary);
-  color: #fff !important;
+  color: var(--bmui-on-primary) !important;
 }
 
 .bmui-topic-grid {
@@ -3436,7 +3442,7 @@ html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important
 .bmui-page-number[aria-current="page"] {
   border-color: var(--bmui-primary);
   background: var(--bmui-primary);
-  color: #fff !important;
+  color: var(--bmui-on-primary) !important;
   box-shadow: 0 3px 10px color-mix(in srgb, var(--bmui-primary) 22%, transparent);
 }
 .bmui-page-button[aria-disabled="true"] {
