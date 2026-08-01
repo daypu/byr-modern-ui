@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         北邮人论坛 · Modern UI（整站现代化版）
 // @namespace    https://bbs.byr.cn/
-// @version      6.4.2
+// @version      6.5.0
 // @description  将经典论坛升级为现代产品 UI；严格提取主题标题，并为原生回复表单增加可同步的匿名回复开关。
 // @author       daypu
 // @homepageURL  https://github.com/daypu/byr-modern-ui
@@ -3487,7 +3487,8 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { ba
 
 .bmui-pinned-grid { padding: 0 10px 10px; }
 
-.bmui-original-topic-table { display: none !important; }html.bmui-board-original .bmui-original-topic-table { display: revert !important; }
+.bmui-original-topic-table { display: none !important; }
+html.bmui-board-original .bmui-original-topic-table { display: revert !important; }
 html.bmui-board-original #${BOARD_APP_ID} .bmui-topic-grid,
 html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important; }
 
