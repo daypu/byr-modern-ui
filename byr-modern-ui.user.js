@@ -3694,7 +3694,12 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       for (const node of document.querySelectorAll(selector)) {
         if (node.closest(`#${BOARD_APP_ID}`)) continue;
         let value = text(node).replace(/^北邮人论坛\s*[>›»]+\s*/i, '').trim();
-        if (value.includes('>>')) value = value.split('>>').filter(Boolean).pop().trim();
+        // '>>'.split('>>') 得到 ['', '']，filter(Boolean) 之后是空数组，
+        // pop() 返回 undefined，再 .trim() 会抛 TypeError。renderBoard 是
+        // 同步调用且外层没有 try/catch，整个版面列表会因此渲染不出来。
+        if (value.includes('>>')) {
+          value = (value.split('>>').filter(Boolean).pop() || '').trim();
+        }
         if (value && value.length <= 90 && !/分页|贴数|文章数/i.test(value)) return value;
       }
     }
