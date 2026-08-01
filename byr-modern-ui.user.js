@@ -3417,6 +3417,23 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   injectCss(css);
 
+  // bbs.byr.cn 是不带 viewport 的旧站，手机浏览器会按 ~980px 布局视口渲染，
+  // 于是本脚本所有 max-width 断点（680 / 720 / 900px）永远不触发，移动端
+  // 只能拿到缩放后的桌面布局。viewport-fit=cover 同时让已有的
+  // env(safe-area-inset-*) 表达式在刘海屏上真正生效。
+  function ensureViewport() {
+    if (isNewFrontend()) return;
+    if (document.querySelector('meta[name="viewport"]')) return;
+
+    const meta = document.createElement('meta');
+    meta.name = 'viewport';
+    meta.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+    meta.dataset.bmuiViewport = '1';
+    (document.head || document.documentElement)?.appendChild(meta);
+  }
+
+  ensureViewport();
+
   function syncShell() {
     const root = document.documentElement;
     if (!root || isNewFrontend()) {
@@ -3424,6 +3441,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       return;
     }
     root.classList.add(SHELL_CLASS);
+    ensureViewport();
     const savedTheme = getValue(PREF_THEME, 'auto');
     const dark = savedTheme === 'dark' || (savedTheme === 'auto' && matchMedia?.('(prefers-color-scheme: dark)').matches);
     root.dataset.bmuiTheme = dark ? 'dark' : 'light';
