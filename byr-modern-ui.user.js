@@ -100,6 +100,16 @@
   }
 
   function resolvedTheme() {
+    // 整站外壳（另一个 IIFE）也会写同一个 PREF.theme，并直接改写
+    // documentElement 上的主题属性。若这里继续信任启动时缓存的
+    // state.theme，任何一次 applyRootState() 都会把对方刚设好的主题改回去
+    // ——表现为“切了深色，点一下折叠引用又弹回浅色”。
+    // 以持久化的 pref 为唯一权威，每次重新读取。
+    const saved = getPref(PREF.theme, state.theme);
+    if (saved === 'auto' || saved === 'light' || saved === 'dark') {
+      state.theme = saved;
+    }
+
     if (state.theme === 'auto') return darkMedia?.matches ? 'dark' : 'light';
     return state.theme;
   }
@@ -108,7 +118,11 @@
     const root = document.documentElement;
     if (!root) return;
     root.classList.toggle(ROOT_CLASS, shouldRender());
-    root.dataset.bcv4Theme = resolvedTheme();
+    const theme = resolvedTheme();
+    root.dataset.bcv4Theme = theme;
+    // 整站外壳按 data-bmui-theme 上色。一并写入，主题切换才会立刻同步，
+    // 否则要等对方 1800ms 的轮询才跟上，造成两段式闪烁。
+    root.dataset.bmuiTheme = theme;
     root.dataset.bcv4Quotes = state.collapseQuotes ? 'collapsed' : 'expanded';
     if (!shouldRender()) root.classList.remove(PRELOAD_CLASS);
   }
