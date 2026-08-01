@@ -4229,6 +4229,13 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   addEventListener('hashchange', handleRoute);
   addEventListener('popstate', handleRoute);
 
+  // auto 主题此前只靠 1800ms 轮询感知系统深浅色切换，而帖子视图是即时
+  // 响应的，于是系统在日落自动切换时会出现长达 1.8 秒的两段式闪烁。
+  window.matchMedia?.('(prefers-color-scheme: dark)')
+    ?.addEventListener?.('change', () => {
+      if (getValue(PREF_THEME, 'auto') === 'auto') syncShell();
+    });
+
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('整站界面：切换浅色 / 深色', toggleTheme);
     GM_registerMenuCommand('版面列表：卡片 / 列表', () => {
