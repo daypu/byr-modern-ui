@@ -1510,6 +1510,26 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   }
 
   /**
+   * 判断节点是否位于原页面中某个被隐藏的副本内。
+   * 论坛会同时输出桌面版与移动版操作栏，其中一份靠祖先的 display:none 隐藏。
+   *
+   * 不能用 getClientRects()/offsetParent 判断：重建视图时帖子节点自身还带着
+   * bcv4-original-post（display:none），那会把所有操作栏一并误判为隐藏。
+   * 逐个祖先检查 computed display 则不受影响——display:none 的父节点不会把
+   * 子节点的 computed display 也变成 none。
+   */
+  function isHiddenWithin(node, boundary) {
+    let current = node;
+
+    while (current && current !== boundary) {
+      if (shouldDropOriginalNode(current)) return true;
+      current = current.parentElement;
+    }
+
+    return false;
+  }
+
+  /**
    * 判断抓取来的 URL 是否可以安全地写回新 UI。
    * 相对地址一律放行；带协议的只放行 http/https/mailto/tel。
    * javascript: 与 vbscript: 一旦被复制到 <a href> 或赋给 location.href
@@ -1903,11 +1923,16 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const result = [];
 
     for (const source of links) {
+      // 跳过隐藏副本里的锚点，否则桌面版与移动版操作栏会各贡献一份，
+      // 同一条帖子下面出现两个「回复」、两个「赞」。
+      if (isHiddenWithin(source, post)) continue;
+
       const label = normalizeActionLabel(nodeText(source), source.href);
-      const key = `${source.href}|${label}`;
-      if (!source.href || !label || seen.has(key)) continue;
+      // 按最终显示的标签去重，而不是 href + 标签：同一个动作在不同副本里
+      // href 往往带着不同的查询串，拿 href 当键等于没去重。
+      if (!source.href || !label || seen.has(label)) continue;
       if (!isSafeUrl(source.href)) continue;
-      seen.add(key);
+      seen.add(label);
 
       const link = document.createElement('a');
       link.className = 'bcv-action';
