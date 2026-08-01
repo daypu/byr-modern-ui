@@ -3015,6 +3015,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   const PREF_THEME = 'bcv4-theme';
   const PREF_BOARD_MODE = 'bmui-board-mode';
   const PREF_BOARD_DENSITY = 'bmui-board-density';
+  const PREF_BOARD_PINNED = 'bmui-board-pinned-open';
 
   const uiState = {
     url: location.href,
@@ -3442,8 +3443,51 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { ba
   text-align: center;
 }
 
-.bmui-original-topic-table { display: none !important; }
-html.bmui-board-original .bmui-original-topic-table { display: revert !important; }
+/* 置顶与公告折叠区：默认收起，避免每次进版面都要先滚过一屏常驻帖。 */
+.bmui-pinned {
+  margin-bottom: 10px;
+  border: 1px solid var(--bmui-line);
+  border-radius: 13px;
+  background: var(--bmui-surface);
+}
+
+.bmui-pinned-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  color: var(--bmui-text-2);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  /* 去掉浏览器默认的三角标记，换成下面自绘的箭头。 */
+  list-style: none;
+}
+.bmui-pinned-summary::-webkit-details-marker { display: none; }
+.bmui-pinned-summary:hover { background: var(--bmui-surface-2); }
+
+.bmui-pinned-summary::before {
+  content: "▸";
+  color: var(--bmui-muted);
+  font-size: 12px;
+  transition: transform .15s ease;
+}
+.bmui-pinned[open] > .bmui-pinned-summary::before { transform: rotate(90deg); }
+
+.bmui-pinned-count {
+  margin-left: auto;
+  color: var(--bmui-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.bmui-pinned-grid { padding: 0 10px 10px; }
+
+.bmui-original-topic-table { display: none !important; }html.bmui-board-original .bmui-original-topic-table { display: revert !important; }
 html.bmui-board-original #${BOARD_APP_ID} .bmui-topic-grid,
 html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important; }
 
@@ -3588,6 +3632,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 @media (prefers-reduced-motion: reduce) {
   .bmui-topic-card, #bmui-back-to-top { transition: none !important; }
   .bmui-topic-card:hover { transform: none; }
+  .bmui-pinned-summary::before { transition: none !important; }
 }
 `;
 
@@ -3761,13 +3806,39 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     return routeBoardName();
   }
 
-  function extractBadges(title, rowText) {
-    const value = `${title} ${rowText}`;
+  /**
+   * 标记只认两个高置信信号：标题开头的方括号前缀（[公告] /【置顶】），
+   * 以及行自身的类名。
+   *
+   * 此前是拿「标题 + 整行文本」匹配、且方括号可选，于是「关于公告栏的疑问」
+   * 会被判成公告、作者名里带「精华」的帖子会平白多个徽标。徽标标错只是显示
+   * 问题，但下面的折叠功能要按这个判断收起帖子，误判就变成正常帖子凭空消失，
+   * 因此必须收紧。
+   */
+  function extractBadges(rawTitle, row) {
+    const prefix = String(rawTitle || '')
+      .match(/^\s*(?:[\[【]\s*(?:公告|置顶|精华|版规)\s*[\]】]\s*)+/)?.[0] || '';
+    const rowClass = `${row?.className || ''} ${row?.parentElement?.className || ''}`;
+
+    const marked = (word, classPattern) =>
+      prefix.includes(word) || classPattern.test(rowClass);
+
     const result = [];
-    if (/\[?公告\]?|版规|版务公告/.test(value)) result.push({ label: '公告', kind: 'notice' });
-    if (/\[?置顶\]?|置顶帖|顶置/.test(value)) result.push({ label: '置顶', kind: 'top' });
-    if (/\[?精华\]?|精华帖/.test(value)) result.push({ label: '精华', kind: 'digest' });
+    if (prefix.includes('版规') || marked('公告', /notice|announce/i)) {
+      result.push({ label: '公告', kind: 'notice' });
+    }
+    if (marked('置顶', /(?:^|[\s_-])(?:top|sticky)(?:[\s_-]|$)/i)) {
+      result.push({ label: '置顶', kind: 'top' });
+    }
+    if (marked('精华', /digest|elite/i)) {
+      result.push({ label: '精华', kind: 'digest' });
+    }
     return result;
+  }
+
+  /** 公告与置顶归为「需要折叠」的一类；精华仍留在正常列表里。 */
+  function isPinnedTopic(topic) {
+    return topic.badges.some((badge) => badge.kind === 'notice' || badge.kind === 'top');
   }
 
   function parseDate(value) {
@@ -3832,8 +3903,10 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const rawTitle = text(titleAnchor);
     if (!rawTitle) return null;
 
+    // 与 extractBadges 保持同一套规则：只剥离真正的方括号前缀。
+    // 方括号一旦可选，「公告板报名帖」会被砍成「板报名帖」。
     const cleanTitle = rawTitle
-      .replace(/^\s*(?:\[?(?:公告|置顶|精华)\]?\s*)+/g, '')
+      .replace(/^\s*(?:[\[【]\s*(?:公告|置顶|精华|版规)\s*[\]】]\s*)+/g, '')
       .trim() || rawTitle;
     const rowValue = text(row);
     const users = userLinksIn(row);
@@ -3852,7 +3925,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       latestAuthor: latestAuthor !== author ? latestAuthor : '',
       replyCount,
       date,
-      badges: extractBadges(rawTitle, rowValue),
+      badges: extractBadges(rawTitle, row),
       unread,
       source: row,
     };
@@ -4042,10 +4115,52 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const topPager = makePager(pagerData, 'bmui-board-top-pager');
     if (topPager) app.appendChild(topPager);
 
+    // 公告与置顶常年挂在版面顶部，每次进来都要先滚过它们才看到新帖，
+    // 因此单独折叠。但只在确实分得出两组时才折叠：如果判定把所有主题都
+    // 算成置顶，那一定是识别出了问题，此时宁可全部平铺，也不能把整页藏起来。
+    const pinnedTopics = topics.filter(isPinnedTopic);
+    const normalTopics = topics.filter((topic) => !isPinnedTopic(topic));
+    const foldPinned = pinnedTopics.length > 0 && normalTopics.length > 0;
+
+    let pinnedBox = null;
+    if (foldPinned) {
+      pinnedBox = document.createElement('details');
+      pinnedBox.className = 'bmui-pinned';
+      pinnedBox.open = getValue(PREF_BOARD_PINNED, false) === true;
+
+      const summary = document.createElement('summary');
+      summary.className = 'bmui-pinned-summary';
+
+      const summaryLabel = document.createElement('span');
+      summaryLabel.className = 'bmui-pinned-label';
+      summaryLabel.textContent = '置顶与公告';
+
+      const summaryCount = document.createElement('span');
+      summaryCount.className = 'bmui-pinned-count';
+      summaryCount.textContent = `${pinnedTopics.length} 条`;
+
+      summary.append(summaryLabel, summaryCount);
+      pinnedBox.appendChild(summary);
+
+      const pinnedGrid = document.createElement('section');
+      pinnedGrid.className = 'bmui-topic-grid bmui-pinned-grid';
+      pinnedTopics.forEach((topic) => pinnedGrid.appendChild(makeTopicCard(topic)));
+      pinnedBox.appendChild(pinnedGrid);
+
+      pinnedBox.addEventListener('toggle', () => {
+        // 搜索期间的展开是临时的（见下方 input 处理），不能写进偏好，
+        // 否则清空搜索后折叠状态就被搜索行为改掉了。
+        if (input.value.trim()) return;
+        setValue(PREF_BOARD_PINNED, pinnedBox.open);
+      });
+
+      app.appendChild(pinnedBox);
+    }
+
     const grid = document.createElement('section');
     grid.className = 'bmui-topic-grid';
     grid.setAttribute('aria-label', '主题卡片');
-    topics.forEach((topic) => grid.appendChild(makeTopicCard(topic)));
+    (foldPinned ? normalTopics : topics).forEach((topic) => grid.appendChild(makeTopicCard(topic)));
 
     const empty = document.createElement('div');
     empty.className = 'bmui-board-empty';
@@ -4060,11 +4175,24 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     input.addEventListener('input', () => {
       const query = input.value.trim().toLowerCase();
       let visible = 0;
-      grid.querySelectorAll('.bmui-topic-card').forEach((card) => {
+      let pinnedHits = 0;
+
+      // 折叠区里的卡片也要参与筛选，否则搜索会「搜不到」被收起的置顶帖。
+      app.querySelectorAll('.bmui-topic-card').forEach((card) => {
         const hidden = Boolean(query && !card.dataset.search.includes(query));
         card.dataset.hidden = String(hidden);
-        if (!hidden) visible += 1;
+        if (hidden) return;
+        visible += 1;
+        if (card.closest('.bmui-pinned')) pinnedHits += 1;
       });
+
+      if (pinnedBox) {
+        // 命中项在折叠区里就临时展开；清空搜索后回到用户自己的偏好。
+        pinnedBox.open = query
+          ? pinnedHits > 0
+          : getValue(PREF_BOARD_PINNED, false) === true;
+      }
+
       empty.hidden = visible !== 0;
       subtitle.textContent = query ? `${visible} 个匹配主题` : `${topics.length} 个主题 · 按 / 搜索`;
     });
