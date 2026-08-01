@@ -1820,13 +1820,40 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   }
 
   function parseTotalCommentCount(value) {
-    const match = String(value || '').match(/(?:贴数|文章数)\s*[：:]\s*(\d+)/);
+    // 位数封顶并禁止后面再跟数字：Number.isInteger 挡不住 1e20 这类超出
+    // 安全整数范围的值（"99999999999999999999" 会原样通过），工具栏上会
+    // 出现荒唐的回复数。论坛单帖不可能超过七位数。
+    const match = String(value || '').match(/(?:贴数|文章数)\s*[：:]\s*(\d{1,7})(?!\d)/);
     if (!match) return null;
 
     const totalPosts = Number(match[1]);
-    if (!Number.isInteger(totalPosts) || totalPosts < 0) return null;
+    if (!Number.isSafeInteger(totalPosts)) return null;
 
     return Math.max(0, totalPosts - 1);
+  }
+
+  /**
+   * 只在页面 chrome 里寻找“贴数/文章数”标签。
+   * 此前是拿整个 body 的文本去匹配，而 String.match 返回文档顺序中的
+   * 第一处——任何一条正文里写着“贴数: 3”的评论都能篡改全帖回复总数。
+   */
+  function findTotalCommentCount(postNodes = []) {
+    if (!document.body) return null;
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!/贴数|文章数/.test(node.nodeValue || '')) continue;
+
+      const host = node.parentElement;
+      if (!host || host.closest(`#${APP_ID}`)) continue;
+      if (postNodes.some((post) => post.contains(host))) continue;
+
+      const value = parseTotalCommentCount(nodeText(host));
+      if (value !== null) return value;
+    }
+
+    return null;
   }
 
   function boardHomeUrl(urlLike) {
@@ -2712,7 +2739,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
       // 用原生文档里的贴数/文章数标签算出全帖真实回复总数；标签缺失或
       // 无法解析时才退回本页 comments.length（分页场景下会偏小）。
-      const totalCommentCount = parseTotalCommentCount(nodeText(document.body));
+      const totalCommentCount = findTotalCommentCount(nodes);
       const displayCommentCount = totalCommentCount === null ? comments.length : totalCommentCount;
 
       const app = document.createElement('main');
