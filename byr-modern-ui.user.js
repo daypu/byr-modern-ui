@@ -93,6 +93,11 @@
     const looksLikeArticle = /(?:^|\/)article\//i.test(route) || /#!?article\//i.test(route);
     if (!looksLikeArticle) return false;
 
+    // ajax_voteup/<id>.json 这类接口地址同样落在 /article/ 下，但返回的是
+    // JSON 而不是页面。脚本一旦在上面加根类，body 背景就会被改写成主题色，
+    // 深色下等于黑底黑字，看着就是白屏卡死；预加载遮罩也会跟着挂上去。
+    if (/(?:^|\/)ajax_|\.(?:json|xml|txt)(?:[?#]|$)/i.test(route)) return false;
+
     // 回复/发帖/编辑/删除是 getActions() 克隆出的子路由，不是真实的帖子
     // 详情页，绝不能触发预加载遮罩或现代帖子渲染器。经典 BBS 路由把动作段
     // 放在 board/id 之后（.../article/board/id/reply）或之前
@@ -751,6 +756,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 #${APP_ID} .bcv-action {
   display: inline-flex;
   align-items: center;
+  /* 赞 / 踩 渲染成 <button>，需要抹掉浏览器默认外观，与 <a> 型动作一致。 */
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
   /* 原来是 20px 高、1px 间距，低于可用的最小点击尺寸，相邻按钮几乎贴在
      一起，很容易点错。24px 是下限；字号与配色维持不变。 */
   min-height: 24px;
@@ -1996,29 +2007,44 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return result;
   }
 
+  /** 赞 / 踩 指向的是 ajax_voteup/<id>.json 这类接口，不是可访问的页面。 */
+  function isAjaxActionHref(href) {
+    return /(?:^|\/)ajax_|\.json(?:[?#]|$)/i.test(String(href || ''));
+  }
+
   /**
    * 用原始锚点造一个新按钮，并把普通左键点击转发回去。
    *
-   * 赞 / 踩 的逻辑是绑在论坛自己的锚点上的：帖子里的 href 常常只是 "#"，
-   * 精彩回复里更是直接指向 ajax_voteup/xxx.json 接口。只复制 href 的话，
-   * 前者点了毫无反应，后者会把用户导航到一段裸 JSON。原始节点只是被
-   * display:none 藏起来、仍在文档里，所以转发点击即可让论坛自己处理。
-   * 带修饰键的点击（新标签页打开）保持浏览器原生行为。
+   * 赞 / 踩 的逻辑绑在论坛自己的锚点上，href 直接指向 .json 接口。这类动作
+   * 一律渲染成 <button>：只要 href 存在，中键、Cmd+点击、右键「在新标签页
+   * 打开」乃至「复制链接」都会把用户带到一段裸 JSON——而落到那个地址上，
+   * 脚本还会把它当帖子页处理，深色主题下就是黑底黑字的一片空白。
+   *
+   * preventDefault() 必须在 isConnected 判断之前：原始锚点会被论坛的 AJAX
+   * 重渲染换掉，此前一旦失联就直接 return，浏览器便老实跳去了 .json。
    */
   function makeActionLink(source, label, relabel) {
-    const link = document.createElement('a');
+    const ajax = isAjaxActionHref(source.href);
+    const link = document.createElement(ajax ? 'button' : 'a');
     link.className = 'bcv-action';
-    link.href = source.href;
-    link.target = source.target || '_self';
-    link.rel = source.rel || '';
     link.textContent = label;
+
+    if (ajax) {
+      link.type = 'button';
+    } else {
+      link.href = source.href;
+      link.target = source.target || '_self';
+      link.rel = source.rel || '';
+    }
 
     link.addEventListener('click', (event) => {
       const plainLeftClick = event.button === 0 &&
         !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-      if (!plainLeftClick || !source.isConnected) return;
+      // 带修饰键的点击留给浏览器原生处理（<button> 本就不会导航）。
+      if (!plainLeftClick) return;
 
       event.preventDefault();
+      if (!source.isConnected) return;
       source.click();
 
       // 投票会就地改写原始节点里的计数，回抄一次让新界面跟上。

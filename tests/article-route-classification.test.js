@@ -127,3 +127,22 @@ test('isArticleRoute() returns false for non-article routes', () => {
   // Then: it is not an article route.
   assert.strictEqual(result, false, 'board routes must not be classified as article routes');
 });
+
+// The vote endpoints live under /article/ but answer with JSON, not a page.
+// Treating them as article routes paints the site background over the JSON
+// viewer, which in dark mode renders as black text on a near-black page and
+// reads as a hung, blank tab.
+for (const [endpoint, description] of [
+  ['https://bbs.byr.cn/article/Talking/ajax_voteup/6454015.json', 'upvote endpoint'],
+  ['https://bbs.byr.cn/article/Talking/ajax_votedown/6454015.json', 'downvote endpoint'],
+]) {
+  test(`isArticleRoute() returns false for the ${description}`, () => {
+    // Given: a vote API URL that happens to sit under /article/.
+
+    // When: the UI classifies this route.
+    const result = isArticleRouteFor(endpoint);
+
+    // Then: it is not treated as a readable article page.
+    assert.strictEqual(result, false, `${endpoint} returns JSON and must not be decorated`);
+  });
+}
