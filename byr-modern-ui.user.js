@@ -657,6 +657,17 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   mask-image: linear-gradient(#000 58%, transparent);
 }
 
+/*
+ * 文本级引用是包在 <span> 里的，必须转成块级。上面那套引用样式
+ * （padding / border-left / background / margin）是按块级元素写的：内联元素
+ * 跨行时背景会按行拆成互不相连的几段、border-left 只画在首行、上下 padding
+ * 完全不参与布局——整块看着就是散架的。
+ * 只挑 span 是为了不动到 font / pre 那两种，正常楼层的观感保持原样。
+ */
+#${APP_ID} span.bcv-detected-quote {
+  display: block;
+}
+
 /* 「在 xxx 的大作中提到:」只是出处，压小压淡，让位给被引用的内容本身。
    用 em 而非固定 px，主帖与评论区引用字号不同也能同比缩放。 */
 #${APP_ID} .bcv-quote-attribution {
@@ -667,6 +678,18 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   font-weight: 500;
   line-height: 1.38;
   opacity: .9;
+}
+
+/*
+ * 抬头本身已经是独立的块级行，原文里紧跟其后的那个 <br> 会再撑出一个空行，
+ * 引用内容被推得老远。引用块前面的 <br> 同理——块级元素本就另起一行。
+ */
+#${APP_ID} .bcv-quote-attribution + br {
+  display: none;
+}
+
+#${APP_ID} .bcv-content br:has(+ span.bcv-detected-quote) {
+  display: none;
 }
 
 /* 分区标题。 */
@@ -3533,11 +3556,18 @@ html.${SHELL_CLASS} .b-content select {
   box-shadow: none !important;
 }
 
+/*
+ * 这条是给论坛原生表单按钮用的。必须排除本脚本自己的按钮：帖子视图把
+ * 赞 / 踩 渲染成 <button> 之后会落进 #main / .b-content 里被这里捕获，
+ * 而下面几个 !important 会直接盖掉 .bcv-action 的字号与内边距——表现为
+ * 赞 / 踩 变成一对带边框的大按钮，和旁边的「回复」完全不是一套东西。
+ * 用类名前缀在选择器层面排除，比再叠一层 !important 去对冲干净得多。
+ */
 html.${SHELL_CLASS} #main input[type="submit"],
 html.${SHELL_CLASS} #main input[type="button"],
-html.${SHELL_CLASS} #main button,
+html.${SHELL_CLASS} #main button:not([class*="bcv-"]):not([class*="bmui-"]),
 html.${SHELL_CLASS} .b-content input[type="submit"],
-html.${SHELL_CLASS} .b-content button {
+html.${SHELL_CLASS} .b-content button:not([class*="bcv-"]):not([class*="bmui-"]) {
   min-height: 34px;
   padding: 6px 12px !important;
   border: 1px solid var(--bmui-line-strong) !important;
