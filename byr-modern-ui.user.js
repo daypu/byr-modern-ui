@@ -50,6 +50,12 @@
 
   const darkMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
 
+  const AVATAR_FALLBACK_SVG = `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="currentColor" d="M12 12a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5Zm0 2c-4.36 0-7.5 2.23-7.5 5.25 0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25C19.5 16.23 16.36 14 12 14Z"/>
+      </svg>
+    `;
+
   function getPref(key, fallback) {
     try {
       if (typeof GM_getValue === 'function') return GM_getValue(key, fallback);
@@ -764,6 +770,20 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   color: var(--bcv-primary) !important;
 }
 
+/* 精彩回复：与普通评论同构，仅用左侧色条区分，避免看成两套控件。 */
+#${APP_ID} .bcv-featured {
+  border-color: color-mix(in srgb, var(--bcv-owner) 34%, var(--bcv-line));
+}
+
+#${APP_ID} .bcv-featured-comment {
+  border-left: 3px solid color-mix(in srgb, var(--bcv-owner) 52%, transparent);
+}
+
+#${APP_ID} .bcv-featured-comment a.bcv-floor:hover {
+  color: var(--bcv-primary);
+  text-decoration: underline;
+}
+
 #${APP_ID} .bcv-empty {
   padding: 22px 14px;
   color: var(--bcv-muted);
@@ -1288,16 +1308,33 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     }
 
     avatar.classList.add('bcv-avatar-fallback');
-    avatar.innerHTML = `
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path fill="currentColor" d="M12 12a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5Zm0 2c-4.36 0-7.5 2.23-7.5 5.25 0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25C19.5 16.23 16.36 14 12 14Z"/>
-      </svg>
-    `;
+    avatar.innerHTML = AVATAR_FALLBACK_SVG;
 
     if (author.anonymous) {
       avatar.title = '匿名用户';
     }
 
+    return avatar;
+  }
+
+  /** 直接用一个已知的图片地址造头像，供精彩回复这类结构简单的来源使用。 */
+  function makeAvatarFromSrc(src) {
+    const avatar = document.createElement('div');
+    avatar.className = 'bcv-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+
+    if (src && isSafeUrl(src, true)) {
+      const image = document.createElement('img');
+      image.src = src;
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      avatar.appendChild(image);
+      return avatar;
+    }
+
+    avatar.classList.add('bcv-avatar-fallback');
+    avatar.innerHTML = AVATAR_FALLBACK_SVG;
     return avatar;
   }
 
@@ -1437,6 +1474,17 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
   function cloneContent(source) {
     const clone = cloneVisibleContent(source);
+
+    // 精彩回复区块由 collectFeaturedReplies() 单独解析成卡片，正文里必须
+    // 先整块摘掉。顺序有两个硬约束：
+    //   1. 必须早于下面的剥离 id，否则 #nice_view 选择器会失效；
+    //   2. 必须早于按类名批量删除，否则「收起/展开」控件（位于 .a-func 内）
+    //      会先被删掉，removeFeaturedReplyBlock 的文本判定随之失效，
+    //      整块就会残留下来——只剩名字和正文，赞踩和控件全没了。
+    clone.querySelectorAll?.('#nice_view, .a-nice-comment, .a-nice-comment-divline')
+      ?.forEach((node) => node.remove());
+    removeFeaturedReplyBlock(clone);
+
     clone.removeAttribute?.('id');
     clone.querySelectorAll?.('[id]').forEach((node) => node.removeAttribute('id'));
 
@@ -1452,7 +1500,6 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       '[class*="featured"]', '[class*="best-repl"]', '[class*="hot-repl"]',
     ].join(','))?.forEach((node) => node.remove());
 
-    removeFeaturedReplyBlock(clone);
     stripUnsafeMarkup(clone);
     stripLeadingBbsHeader(clone);
     stripTrailingSource(clone);
@@ -1937,34 +1984,11 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       if (!isSafeUrl(source.href)) continue;
       seen.add(label);
 
-      const link = document.createElement('a');
-      link.className = 'bcv-action';
-      link.href = source.href;
-      link.target = source.target || '_self';
-      link.rel = source.rel || '';
-      link.textContent = label;
-
-      // 赞 / 踩 这类操作是绑在原始锚点上的 JS 事件，href 往往只是 "#"。
-      // 克隆出的新 <a> 只带走了 href，不会带走监听器，点下去只是跳到页面
-      // 顶部——看起来就是「点了没反应」。把普通左键点击转发给原始锚点，
-      // 由论坛自己的逻辑去发请求。带修饰键的点击（新标签页打开）保持原生行为。
-      link.addEventListener('click', (event) => {
-        const plainLeftClick = event.button === 0 &&
-          !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-        if (!plainLeftClick || !source.isConnected) return;
-
-        event.preventDefault();
-        source.click();
-
-        // 投票会就地改写原始节点里的计数，回抄一次让新界面跟上。
-        window.setTimeout(() => {
-          if (!source.isConnected) return;
-          const next = normalizeActionLabel(nodeText(source), source.href);
-          if (next && next !== link.textContent) link.textContent = next;
-        }, 600);
-      });
-
-      result.push(link);
+      result.push(makeActionLink(
+        source,
+        label,
+        (node) => normalizeActionLabel(nodeText(node), node.href),
+      ));
 
       if (result.length >= 4) break;
     }
@@ -1972,8 +1996,161 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return result;
   }
 
-  function normalizeActionLabel(label, href) {
-    const source = `${label} ${href}`;
+  /**
+   * 用原始锚点造一个新按钮，并把普通左键点击转发回去。
+   *
+   * 赞 / 踩 的逻辑是绑在论坛自己的锚点上的：帖子里的 href 常常只是 "#"，
+   * 精彩回复里更是直接指向 ajax_voteup/xxx.json 接口。只复制 href 的话，
+   * 前者点了毫无反应，后者会把用户导航到一段裸 JSON。原始节点只是被
+   * display:none 藏起来、仍在文档里，所以转发点击即可让论坛自己处理。
+   * 带修饰键的点击（新标签页打开）保持浏览器原生行为。
+   */
+  function makeActionLink(source, label, relabel) {
+    const link = document.createElement('a');
+    link.className = 'bcv-action';
+    link.href = source.href;
+    link.target = source.target || '_self';
+    link.rel = source.rel || '';
+    link.textContent = label;
+
+    link.addEventListener('click', (event) => {
+      const plainLeftClick = event.button === 0 &&
+        !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+      if (!plainLeftClick || !source.isConnected) return;
+
+      event.preventDefault();
+      source.click();
+
+      // 投票会就地改写原始节点里的计数，回抄一次让新界面跟上。
+      window.setTimeout(() => {
+        if (!source.isConnected) return;
+        const next = relabel ? relabel(source) : nodeText(source);
+        if (next && next !== link.textContent) link.textContent = next;
+      }, 600);
+    });
+
+    return link;
+  }
+
+  /**
+   * 解析论坛的「精彩回复」区块（#nice_view）。
+   *
+   * 它的结构和普通楼层完全不同——是一份紧凑摘要，没有 .a-content-wrap、
+   * 也没有发信站头，因此 parsePost() 解析不了，必须单独处理。
+   * 注意该区块里**不存在日期字段**，时间只能靠楼层号回查本页评论得到。
+   */
+  function collectFeaturedReplies() {
+    const box = document.getElementById('nice_view');
+    if (!box || box.closest(`#${APP_ID}`)) return [];
+
+    return [...box.querySelectorAll('.a-nice-comment-item')]
+      .map(parseFeaturedReply)
+      .filter(Boolean);
+  }
+
+  function parseFeaturedReply(item) {
+    const source = item.querySelector('.a-nice-comment-content');
+    if (!source) return null;
+
+    const nameLink = item.querySelector('.a-nice-comment-id a');
+    const floorLink = item.querySelector('.a-nice-comment-floor');
+    const floorText = nodeText(floorLink);
+
+    return {
+      displayName: nodeText(nameLink)
+        || nodeText(item.querySelector('.a-nice-comment-id'))
+        || '匿名用户',
+      profile: nameLink?.href || '',
+      avatarSrc: item.querySelector('.a-nice-comment-face img')?.src || '',
+      content: cloneContent(source),
+      floorText,
+      floorNumber: Number(floorText.match(/(\d+)/)?.[1] || 0),
+      jumpHref: floorLink?.href || '',
+      // 只取这三个已知动作。区块里还混着一个 color:white 的隐藏彩蛋链接，
+      // 按类名精确取值天然把它排除在外。
+      likeSource: item.querySelector('.a-func-like'),
+      caiSource: item.querySelector('.a-func-cai'),
+      replySource: item.querySelector('a.a-post'),
+    };
+  }
+
+  /** 把精彩回复渲染成与下方评论一致的卡片。timeByFloor 用于补上缺失的日期。 */
+  function makeFeaturedCard(reply, timeByFloor) {
+    const card = document.createElement('article');
+    card.className = 'bcv-comment bcv-featured-comment';
+
+    card.appendChild(makeAvatarFromSrc(reply.avatarSrc));
+
+    const main = document.createElement('div');
+    main.className = 'bcv-comment-main';
+
+    const head = document.createElement('div');
+    head.className = 'bcv-comment-head';
+
+    const authorMain = document.createElement('div');
+    authorMain.className = 'bcv-author-main';
+    const line = document.createElement('div');
+    line.className = 'bcv-author-line';
+
+    let name;
+    if (reply.profile && isSafeUrl(reply.profile)) {
+      name = document.createElement('a');
+      name.href = reply.profile;
+    } else {
+      name = document.createElement('span');
+    }
+    name.className = 'bcv-author-name';
+    name.textContent = reply.displayName;
+    line.appendChild(name);
+    authorMain.appendChild(line);
+    head.appendChild(authorMain);
+
+    // 精彩回复自身没有时间，用楼层号回查本页评论；查不到就不显示，
+    // 而不是编一个出来。
+    const time = timeByFloor.get(reply.floorNumber);
+    if (time) {
+      const timeNode = document.createElement('span');
+      timeNode.className = 'bcv-comment-time';
+      timeNode.textContent = `· ${time}`;
+      head.appendChild(timeNode);
+    }
+
+    if (reply.floorText) {
+      let floor;
+      if (reply.jumpHref && isSafeUrl(reply.jumpHref)) {
+        floor = document.createElement('a');
+        floor.href = reply.jumpHref;
+        floor.title = '跳转到该楼层';
+      } else {
+        floor = document.createElement('span');
+      }
+      floor.className = 'bcv-floor';
+      floor.textContent = reply.floorText;
+      head.appendChild(floor);
+    }
+
+    main.append(head, reply.content);
+
+    const actions = [
+      [reply.replySource, '↩ 回复'],
+      [reply.likeSource, ''],
+      [reply.caiSource, ''],
+    ]
+      .filter(([node]) => node && isSafeUrl(node.href))
+      .map(([node, label]) => makeActionLink(node, label || nodeText(node)));
+
+    if (actions.length) {
+      const row = document.createElement('div');
+      row.className = 'bcv-actions';
+      row.append(...actions);
+      main.appendChild(row);
+    }
+
+    card.appendChild(main);
+    return card;
+  }
+
+  function normalizeActionLabel(label, href) {    const source = `${label} ${href}`;
     if (/reply|回复|回帖/i.test(source)) return '↩ 回复';
     if (/edit|编辑/i.test(source)) return '编辑';
     if (/delete|删除/i.test(source)) return '删除';
@@ -2802,6 +2979,36 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       app.setAttribute('aria-label', '现代评论区视图');
       app.appendChild(makeToolbar(displayCommentCount));
       app.appendChild(threadPost ? makeThread(threadPost, threadTitle) : makeUnavailableThread(threadTitle));
+
+      // 精彩回复区块自身不带日期，但它引用的楼层就在本页评论里，
+      // 用楼层号建一张时间表把日期补回去。
+      const featured = collectFeaturedReplies();
+      if (featured.length) {
+        const timeByFloor = new Map();
+        for (const post of parsed) {
+          const number = post.floor === '楼主'
+            ? 1
+            : Number(String(post.floor).match(/(\d+)/)?.[1] || 0);
+          if (number && post.time) timeByFloor.set(number, post.time);
+        }
+
+        const featuredHead = document.createElement('div');
+        featuredHead.className = 'bcv-section-head';
+        const featuredTitle = document.createElement('h2');
+        featuredTitle.textContent = '精彩回复';
+        const featuredCount = document.createElement('span');
+        featuredCount.textContent = `${featured.length} 条`;
+        featuredHead.append(featuredTitle, featuredCount);
+        app.appendChild(featuredHead);
+
+        const featuredSection = document.createElement('section');
+        featuredSection.className = 'bcv-comments bcv-featured';
+        featuredSection.setAttribute('aria-label', '精彩回复');
+        featured.forEach((reply) => {
+          featuredSection.appendChild(makeFeaturedCard(reply, timeByFloor));
+        });
+        app.appendChild(featuredSection);
+      }
 
       const sectionHead = document.createElement('div');
       sectionHead.className = 'bcv-section-head';
