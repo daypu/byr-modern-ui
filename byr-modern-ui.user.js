@@ -749,8 +749,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  margin-top: 5px;
+  gap: 2px;
+  margin-top: 4px;
 }
 
 #${APP_ID} .bcv-action {
@@ -762,13 +762,14 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   background: transparent;
   font-family: inherit;
   cursor: pointer;
-  /* 原来是 20px 高、1px 间距，低于可用的最小点击尺寸，相邻按钮几乎贴在
-     一起，很容易点错。24px 是下限；字号与配色维持不变。 */
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 6px;
+  /* 「楼主好评 (+2)」这排按钮属于次要操作，不该和正文抢注意力。基准尺寸
+     按鼠标来定：指针精度高，19px 高足够点准。触屏另见下面的 pointer:coarse
+     —— 那里会放大回可点的尺寸，缩小只针对鼠标。 */
+  min-height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
   color: var(--bcv-muted) !important;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 620;
   line-height: 1;
   /* 此前是 opacity: .72，只有 hover 才变清晰。触屏没有 hover，
@@ -779,6 +780,24 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 #${APP_ID} .bcv-action:hover {
   background: var(--bcv-primary-soft);
   color: var(--bcv-primary) !important;
+}
+
+/*
+ * 触屏（以及手写笔等低精度指针）下手指落点误差远大于鼠标，19px 高、2px
+ * 间距的按钮会挨得太近而误触——赞和踩就紧挨着，点错的代价是投反了票。
+ * 这里恢复到可用的最小点击尺寸；缩小只作用于 pointer: fine 的场景。
+ */
+@media (pointer: coarse) {
+  #${APP_ID} .bcv-actions {
+    gap: 5px;
+  }
+
+  #${APP_ID} .bcv-action {
+    min-height: 26px;
+    padding: 2px 9px;
+    border-radius: 6px;
+    font-size: 10.5px;
+  }
 }
 
 /* 精彩回复：与普通评论同构，仅用左侧色条区分，避免看成两套控件。 */
