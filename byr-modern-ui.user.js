@@ -175,7 +175,10 @@ html.${ROOT_CLASS} {
   --bcv-owner: #8a5c14;
   --bcv-owner-soft: #fff4d9;
   --bcv-shadow: 0 6px 22px rgba(20, 31, 48, .055);
-  --bcv-reading-width: 760px;
+  /* 正文列宽。BBS 帖子里常有等宽排版的表格、代码和 ASCII 图，760px 会让
+     它们频繁触发横向滚动；放宽到 880px 后绝大多数这类内容能一屏放下。
+     想再紧或再宽只改这一个值即可，卡片、工具条、评论区都跟着走。 */
+  --bcv-reading-width: 880px;
   color-scheme: light;
 }
 
@@ -249,7 +252,7 @@ html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
 }
 
 #${APP_ID} {
-  width: min(calc(100% - 20px), 980px);
+  width: min(calc(100% - 20px), 1000px);
   margin: 8px auto 28px;
   color: var(--bcv-text);
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
