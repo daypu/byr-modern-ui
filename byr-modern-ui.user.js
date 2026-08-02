@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         北邮人论坛 · Modern UI（整站现代化版）
 // @namespace    https://bbs.byr.cn/
-// @version      6.6.0
-// @description  将经典论坛升级为现代产品 UI；把精彩回复渲染为完整评论卡片，严格提取主题标题，并为原生回复表单增加可同步的匿名回复开关。
+// @version      6.7.0
+// @description  将经典论坛升级为现代产品 UI；正文宽度可在窄／标准／宽／满宽间切换，精彩回复渲染为可折叠的完整评论卡片，并为原生回复表单增加可同步的匿名回复开关。
 // @author       daypu
 // @homepageURL  https://github.com/daypu/byr-modern-ui
 // @supportURL   https://github.com/daypu/byr-modern-ui/issues
