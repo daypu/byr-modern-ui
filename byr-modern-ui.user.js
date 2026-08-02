@@ -800,13 +800,15 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   }
 }
 
-/* 精彩回复：与普通评论同构，仅用左侧色条区分，避免看成两套控件。 */
+/* 精彩回复：与普通评论同构，仅用左侧色条区分，避免看成两套控件。
+   色条用主色而非 --bcv-owner：琥珀色是「楼主」徽标的专用色，两者同屏时
+   容易被误读成「精彩回复都来自楼主」。 */
 #${APP_ID} .bcv-featured {
-  border-color: color-mix(in srgb, var(--bcv-owner) 34%, var(--bcv-line));
+  border-color: color-mix(in srgb, var(--bcv-primary) 34%, var(--bcv-line));
 }
 
 #${APP_ID} .bcv-featured-comment {
-  border-left: 3px solid color-mix(in srgb, var(--bcv-owner) 52%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--bcv-primary) 52%, transparent);
 }
 
 #${APP_ID} .bcv-featured-comment a.bcv-floor:hover {
