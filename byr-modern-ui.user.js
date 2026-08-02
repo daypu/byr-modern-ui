@@ -657,6 +657,18 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   mask-image: linear-gradient(#000 58%, transparent);
 }
 
+/* 「在 xxx 的大作中提到:」只是出处，压小压淡，让位给被引用的内容本身。
+   用 em 而非固定 px，主帖与评论区引用字号不同也能同比缩放。 */
+#${APP_ID} .bcv-quote-attribution {
+  display: block;
+  margin-bottom: 1px;
+  color: var(--bcv-muted);
+  font-size: .84em;
+  font-weight: 500;
+  line-height: 1.38;
+  opacity: .9;
+}
+
 /* 分区标题。 */
 #${APP_ID} .bcv-section-head {
   display: flex;
@@ -1788,6 +1800,49 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return true;
   }
 
+  /**
+   * 把文本映射中的一段包进新元素，deleteMappedRange 的“保留”版本。
+   *
+   * 精彩回复里的引用没有 font/pre 这类可以直接挂类名的包裹元素，只能按
+   * 文本定位后自行包一层。
+   */
+  function wrapMappedRange(root, map, start, end, className) {
+    let startPoint = null;
+    let endPoint = null;
+
+    for (let index = Math.max(0, start); index < map.points.length; index += 1) {
+      if (map.points[index]) {
+        startPoint = map.points[index];
+        break;
+      }
+    }
+
+    for (let index = Math.min(end - 1, map.points.length - 1); index >= 0; index -= 1) {
+      if (map.points[index]) {
+        endPoint = map.points[index];
+        break;
+      }
+    }
+
+    if (!startPoint || !endPoint) return null;
+
+    const wrapper = document.createElement('span');
+    wrapper.className = className;
+
+    try {
+      const range = document.createRange();
+      range.setStart(startPoint.node, startPoint.offset);
+      range.setEnd(endPoint.node, endPoint.offset + 1);
+      wrapper.appendChild(range.extractContents());
+      range.insertNode(wrapper);
+    } catch {
+      // 区间跨越了无法安全重组的边界，宁可不加高亮也不要破坏正文。
+      return null;
+    }
+
+    return wrapper;
+  }
+
   function stripLeadingBbsHeader(root) {
     const map = buildTextMap(root);
     const text = map.value;
@@ -1850,6 +1905,39 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     while (root.lastChild && removable(root.lastChild)) root.lastChild.remove();
   }
 
+  // 引用抬头：【 在 IWhisper#710 的大作中提到: 】
+  const QUOTE_ATTRIBUTION_PATTERN =
+    /【\s*在\s*[^【】\n]{1,120}?的大作中提到\s*[:：]?\s*】/;
+
+  /**
+   * 在纯文本里框出一段 BBS 引用：抬头行，加上紧随其后所有以 ":" 开头的行。
+   *
+   * 抽成不碰 DOM 的纯函数是有意为之——范围算错会连正文一起吞掉，而这是
+   * 这次改动里唯一能被真正测试的部分。返回 [start, end) 的字符下标。
+   */
+  function findQuoteRegion(source, fromIndex = 0) {
+    const text = String(source ?? '');
+    const match = QUOTE_ATTRIBUTION_PATTERN.exec(text.slice(fromIndex));
+    if (!match) return null;
+
+    const start = fromIndex + match.index;
+    let end = start + match[0].length;
+
+    while (end < text.length) {
+      const lineStart = text[end] === '\n' ? end + 1 : end;
+      if (lineStart >= text.length) break;
+
+      const newline = text.indexOf('\n', lineStart);
+      const lineEnd = newline === -1 ? text.length : newline;
+
+      // 引用正文每行以 ":" 或 "：" 起头；一旦不是就说明回到了本人发言。
+      if (!/^\s*[:：]/.test(text.slice(lineStart, lineEnd))) break;
+      end = lineEnd;
+    }
+
+    return { start, end };
+  }
+
   function enhanceQuotes(content) {
     content.querySelectorAll('blockquote').forEach((quote) => {
       if (nodeText(quote).length > 100) quote.classList.add('bcv-long-quote');
@@ -1861,6 +1949,50 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
         node.classList.add('bcv-detected-quote');
         if (value.length > 100) node.classList.add('bcv-long-quote');
       }
+    });
+
+    wrapPlainTextQuote(content);
+    dimQuoteAttribution(content);
+  }
+
+  /**
+   * 精彩回复的引用是裸文本加 <br>，没有 font/pre 可挂类名，上面那轮
+   * 元素级检测一个都命中不了——所以那里的引用一直没有高亮。这里按文本
+   * 定位后补一层包裹。
+   */
+  function wrapPlainTextQuote(content) {
+    // 已经有元素级引用的（正常楼层）不再插手，避免重复包裹。
+    if (content.querySelector('.bcv-detected-quote, blockquote')) return;
+
+    const map = buildTextMap(content);
+    const region = findQuoteRegion(map.value);
+    if (!region) return;
+
+    const wrapper = wrapMappedRange(
+      content, map, region.start, region.end, 'bcv-detected-quote',
+    );
+
+    if (wrapper && nodeText(wrapper).length > 100) {
+      wrapper.classList.add('bcv-long-quote');
+    }
+  }
+
+  /**
+   * 抬头行只是出处说明，不该和被引用的内容一样重。单独包一层压小压淡。
+   * 两种引用（元素级与文本级）都要处理，所以放在最后统一扫一遍。
+   */
+  function dimQuoteAttribution(content) {
+    content.querySelectorAll('.bcv-detected-quote, blockquote').forEach((quote) => {
+      if (quote.querySelector('.bcv-quote-attribution')) return;
+
+      const map = buildTextMap(quote);
+      const match = QUOTE_ATTRIBUTION_PATTERN.exec(map.value);
+      if (!match) return;
+
+      wrapMappedRange(
+        quote, map, match.index, match.index + match[0].length,
+        'bcv-quote-attribution',
+      );
     });
   }
 
