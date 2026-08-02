@@ -94,7 +94,9 @@
 
   /** 只记录标签骨架，便于一眼看出是 "文本+br" 还是有真正的包裹元素。 */
   function shape(node, depth = 0) {
-    if (depth > 3) return '…';
+    // 必须返回数组：调用方会对结果 .join(' ')，深度超限时若返回字符串，
+    // 嵌套一深就直接抛 TypeError，整个诊断跑不完。
+    if (depth > 3) return ['…'];
     return [...node.childNodes].map((child) => {
       if (child.nodeType === Node.TEXT_NODE) {
         const value = (child.nodeValue || '').trim();
