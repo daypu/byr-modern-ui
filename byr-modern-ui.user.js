@@ -28,13 +28,31 @@
     enabled: 'bcv4-enabled',
     theme: 'bcv4-theme',
     quotes: 'bcv4-collapse-quotes',
+    width: 'bcv4-reading-width',
+    featured: 'bcv4-featured-open',
   };
+
+  // 正文宽度档位。窄到 720px 时正文必须重排换行，而不是变成一条左右滑动的
+  // 长行——所以宽度只作用于容器，正文的 pre-wrap / overflow-wrap 不动。
+  const WIDTH_MODES = ['narrow', 'normal', 'wide', 'full'];
+  const WIDTH_LABELS = {
+    narrow: '窄版',
+    normal: '标准',
+    wide: '宽版',
+    full: '满宽',
+  };
+
+  function normalizeWidth(value) {
+    return WIDTH_MODES.includes(value) ? value : 'normal';
+  }
 
   const state = {
     enabled: getPref(PREF.enabled, true),
     temporaryOriginal: false,
     theme: getPref(PREF.theme, 'auto'),
     collapseQuotes: getPref(PREF.quotes, true),
+    width: normalizeWidth(getPref(PREF.width, 'normal')),
+    featuredOpen: getPref(PREF.featured, true) !== false,
     onlyOwner: false,
     ownerKey: '',
     currentUrl: location.href,
@@ -136,6 +154,7 @@
     // 否则要等对方 1800ms 的轮询才跟上，造成两段式闪烁。
     root.dataset.bmuiTheme = theme;
     root.dataset.bcv4Quotes = state.collapseQuotes ? 'collapsed' : 'expanded';
+    root.dataset.bcv4Width = state.width;
     // 把“用户要求看原版”这一意图公开到 DOM 上。整站外壳是另一个独立的
     // IIFE，读不到这里的内存状态；没有这个标记，「临时原版」和「持久停用」
     // 就只能摘掉帖子视图，外壳样式、悬浮翻页器和回到顶部按钮会照旧存在，
@@ -186,11 +205,29 @@ html.${ROOT_CLASS} {
   --bcv-owner: #8a5c14;
   --bcv-owner-soft: #fff4d9;
   --bcv-shadow: 0 6px 22px rgba(20, 31, 48, .055);
-  /* 正文列宽。BBS 帖子里常有等宽排版的表格、代码和 ASCII 图，760px 会让
-     它们频繁触发横向滚动；放宽到 880px 后绝大多数这类内容能一屏放下。
-     想再紧或再宽只改这一个值即可，卡片、工具条、评论区都跟着走。 */
+  /* 正文列宽的唯一来源：容器和内部各块都读它。此前外层固定 1000px、内部
+     用这个变量，是两个互相打架的宽度来源，调窄内部外层也不跟着收。
+     标准档 880px：BBS 帖子里常有等宽排版的表格、代码和 ASCII 图，760px
+     会让它们频繁触发横向滚动。 */
   --bcv-reading-width: 880px;
   color-scheme: light;
+}
+
+/*
+ * 宽度档位。只改容器尺寸，不碰正文的 white-space / overflow-wrap——因此
+ * 调窄的结果是文字重新折行，而不是把正文压成一条要左右拖的长行。
+ * 选择器带上属性以抬高优先级，末尾的窄屏媒体查询才好整体接管。
+ */
+html.${ROOT_CLASS}[data-bcv4-width="narrow"] {
+  --bcv-reading-width: 720px;
+}
+
+html.${ROOT_CLASS}[data-bcv4-width="wide"] {
+  --bcv-reading-width: 1040px;
+}
+
+html.${ROOT_CLASS}[data-bcv4-width="full"] {
+  --bcv-reading-width: 100%;
 }
 
 html.${ROOT_CLASS}[data-bcv4-theme="dark"] {
@@ -263,7 +300,7 @@ html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
 }
 
 #${APP_ID} {
-  width: min(calc(100% - 20px), 1000px);
+  width: min(calc(100% - 20px), var(--bcv-reading-width));
   margin: 8px auto 28px;
   color: var(--bcv-text);
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
@@ -842,6 +879,42 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   border-color: color-mix(in srgb, var(--bcv-primary) 34%, var(--bcv-line));
 }
 
+/* 可折叠容器。宽度跟着正文列走，与「全部评论」对齐。 */
+#${APP_ID} .bcv-featured-box {
+  width: min(100%, var(--bcv-reading-width));
+  margin: 15px auto 0;
+}
+
+#${APP_ID} .bcv-section-toggle {
+  margin-top: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  user-select: none;
+  /* 去掉浏览器默认的三角标记，右侧自绘「收起 / 展开」代替。 */
+  list-style: none;
+}
+
+#${APP_ID} .bcv-section-toggle::-webkit-details-marker {
+  display: none;
+}
+
+#${APP_ID} .bcv-section-toggle:hover {
+  background: color-mix(in srgb, var(--bcv-soft) 70%, transparent);
+}
+
+/* 用文字而非箭头：论坛原生的精彩回复区就是「收起▲」，保持同一套说法。 */
+#${APP_ID} .bcv-section-toggle::after {
+  margin-left: auto;
+  color: var(--bcv-muted);
+  font-size: 11px;
+  font-weight: 620;
+  content: "收起";
+}
+
+#${APP_ID} .bcv-featured-box:not([open]) .bcv-section-toggle::after {
+  content: "展开";
+}
+
 #${APP_ID} .bcv-featured-comment {
   border-left: 3px solid color-mix(in srgb, var(--bcv-primary) 52%, transparent);
 }
@@ -946,12 +1019,15 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 }
 
 @media (max-width: 680px) {
-  html.${ROOT_CLASS} {
+  /* 必须带上属性选择器：上面的档位规则是 (0,2,1)，这里若只写
+     html.${ROOT_CLASS} 就是 (0,1,1)，会被档位盖过——手机上不该受桌面
+     宽度偏好影响，一律占满。 */
+  html.${ROOT_CLASS}[data-bcv4-width] {
     --bcv-reading-width: 100%;
   }
 
   #${APP_ID} {
-    width: min(calc(100% - 10px), 980px);
+    width: min(calc(100% - 10px), var(--bcv-reading-width));
     margin-top: 4px;
   }
 
@@ -2807,9 +2883,23 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       }
     );
 
+    const widthButton = makeButton(WIDTH_LABELS[state.width], false, () => {
+      cycleWidth();
+      widthButton.textContent = WIDTH_LABELS[state.width];
+      widthButton.title = `正文宽度：${WIDTH_LABELS[state.width]}（点击切换）`;
+    });
+    widthButton.title = `正文宽度：${WIDTH_LABELS[state.width]}（点击切换）`;
+
     const originalButton = makeButton('临时原版', false, showTemporaryOriginal);
-    toolbar.append(title, ownerButton, quoteButton, themeButton, originalButton);
+    toolbar.append(title, ownerButton, quoteButton, widthButton, themeButton, originalButton);
     return toolbar;
+  }
+
+  function cycleWidth() {
+    const next = (WIDTH_MODES.indexOf(state.width) + 1) % WIDTH_MODES.length;
+    state.width = WIDTH_MODES[next];
+    setPref(PREF.width, state.width);
+    applyRootState();
   }
 
   function makeButton(label, pressed, handler) {
@@ -3194,14 +3284,20 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
           if (number && post.time) timeByFloor.set(number, post.time);
         }
 
-        const featuredHead = document.createElement('div');
-        featuredHead.className = 'bcv-section-head';
+        // 折叠状态持久化：这块常年占着主帖和评论之间的位置，不想看的人
+        // 每次进帖都得滚过它。<details> 自带键盘可达与语义，不必自造。
+        const featuredBox = document.createElement('details');
+        featuredBox.className = 'bcv-featured-box';
+        featuredBox.open = state.featuredOpen;
+
+        const featuredHead = document.createElement('summary');
+        featuredHead.className = 'bcv-section-head bcv-section-toggle';
         const featuredTitle = document.createElement('h2');
         featuredTitle.textContent = '精彩回复';
         const featuredCount = document.createElement('span');
         featuredCount.textContent = `${featured.length} 条`;
         featuredHead.append(featuredTitle, featuredCount);
-        app.appendChild(featuredHead);
+        featuredBox.appendChild(featuredHead);
 
         const featuredSection = document.createElement('section');
         featuredSection.className = 'bcv-comments bcv-featured';
@@ -3209,7 +3305,14 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
         featured.forEach((reply) => {
           featuredSection.appendChild(makeFeaturedCard(reply, timeByFloor));
         });
-        app.appendChild(featuredSection);
+        featuredBox.appendChild(featuredSection);
+
+        featuredBox.addEventListener('toggle', () => {
+          state.featuredOpen = featuredBox.open;
+          setPref(PREF.featured, featuredBox.open);
+        });
+
+        app.appendChild(featuredBox);
       }
 
       const sectionHead = document.createElement('div');
@@ -3346,6 +3449,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     GM_registerMenuCommand('始终启用评论区视图', () => setPersistentEnabled(true));
     GM_registerMenuCommand('持久停用评论区视图', () => setPersistentEnabled(false));
     GM_registerMenuCommand('切换主题：自动 / 浅色 / 深色', cycleTheme);
+    GM_registerMenuCommand('切换正文宽度：窄 / 标准 / 宽 / 满宽', cycleWidth);
     GM_registerMenuCommand('切换引用折叠', () => {
       state.collapseQuotes = !state.collapseQuotes;
       setPref(PREF.quotes, state.collapseQuotes);
