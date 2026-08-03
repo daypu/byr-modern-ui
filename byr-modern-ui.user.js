@@ -3676,6 +3676,187 @@ html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content a {
   color: var(--bmui-primary) !important;
 }
 
+/*
+ * 原生外壳仍有几块硬编码白底：#main / .b-content 是内容面板，#xlist
+ * 是左侧版面导航，#top_head 和 #u_login 也有自己的白色表面。只改 body
+ * 背景是不够的，白色会从这些容器里整块漏出来。
+ */
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #top_head,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #top_head,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .main,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .main,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #notice,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #notice {
+  background-color: var(--bmui-surface) !important;
+  color: var(--bmui-text) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #body,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #body {
+  background-color: var(--bmui-bg) !important;
+}
+
+/* 左侧实际是 #menu > #xlist，不在 #main 里；上一轮规则因此没有命中它。 */
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #xlist,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #xlist,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #u_login,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #u_login,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #left_adv,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #left_adv {
+  background-color: var(--bmui-surface) !important;
+  color: var(--bmui-text-2) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist a,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #u_login a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #u_login a {
+  color: var(--bmui-text-2) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-folder,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-folder,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-leaf,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-leaf {
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-folder:hover,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-folder:hover,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-leaf:hover,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-leaf:hover {
+  background-color: var(--bmui-primary-strong) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-folder:hover a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-folder:hover a,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-leaf:hover a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-leaf:hover a {
+  color: var(--bmui-on-primary) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #menu #xlist .x-child span.active > a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #menu #xlist .x-child span.active > a {
+  color: var(--bmui-primary-strong) !important;
+}
+
+/* 原生版面列表的白底和浅色表头也需要单独接管。 */
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .board-list,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .board-list,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .m-table,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .m-table,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .board-list,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .board-list,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .m-table,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .m-table {
+  background-color: var(--bmui-surface) !important;
+  color: var(--bmui-text-2) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .board-list th,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .board-list th,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .m-table th,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .m-table th,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .board-list th,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .board-list th,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .m-table th,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .m-table th {
+  background-color: var(--bmui-surface-2) !important;
+  color: var(--bmui-text-2) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .board-list td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .board-list td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .m-table td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .m-table td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .board-list td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .board-list td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .m-table td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .m-table td {
+  background-color: var(--bmui-surface) !important;
+  color: var(--bmui-text-2) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .board-list tr:hover td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .board-list tr:hover td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .m-table tr:hover td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .m-table tr:hover td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .board-list tr:hover td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .board-list tr:hover td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .m-table tr:hover td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .m-table tr:hover td {
+  background-color: var(--bmui-primary-soft) !important;
+}
+
+/* “原始列表”以及文章页的原生楼层也不能把白色 body 单元格带回来。 */
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .article td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .article td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .a-wrap .a-body td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .a-wrap .a-body td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .article td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .article td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .a-wrap .a-body td,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .a-wrap .a-body td {
+  background-color: var(--bmui-surface) !important;
+  color: var(--bmui-text-2) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .article .a-content,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .article .a-content,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .article .a-content,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .article .a-content {
+  color: var(--bmui-text) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main .article a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #main .article a,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content .article a,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] .b-content .article a {
+  color: var(--bmui-primary) !important;
+}
+
+/* 自己插入的评论区不依赖原生表格的颜色，避免外层白底在区块边缘露出。 */
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID},
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} {
+  background-color: var(--bmui-bg) !important;
+  color: var(--bmui-text) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID} .bcv-thread,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-thread,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID} .bcv-comments,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-comments,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID} .bcv-comment,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-comment,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID} .bcv-reply-panel,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-reply-panel {
+  background-color: var(--bmui-surface) !important;
+  color: var(--bmui-text) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID} .bcv-comment + .bcv-comment,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-comment + .bcv-comment {
+  border-top-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #${ARTICLE_APP_ID} .bcv-content,
+html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-content {
+  background-color: transparent !important;
+  color: var(--bmui-text) !important;
+}
+
 html.${SHELL_CLASS} #main input[type="text"],
 html.${SHELL_CLASS} #main input[type="search"],
 html.${SHELL_CLASS} #main input[type="password"],
