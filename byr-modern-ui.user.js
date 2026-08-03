@@ -42,6 +42,10 @@
     full: '满宽',
   };
 
+  // 只有真正很长的引用才进入折叠预览。此前 100 个字符就开始模糊，
+  // 中文讨论里一两段正常引用也会被截掉。
+  const LONG_QUOTE_THRESHOLD = 360;
+
   function normalizeWidth(value) {
     return WIDTH_MODES.includes(value) ? value : 'normal';
   }
@@ -703,10 +707,11 @@ html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
 
 html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 #${APP_ID} .bcv-long-quote {
-  max-height: 56px;
+  /* 预览保留约 12-16 行，只有极长引用才会看到渐隐提示。 */
+  max-height: 240px;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(#000 58%, transparent);
-  mask-image: linear-gradient(#000 58%, transparent);
+  -webkit-mask-image: linear-gradient(#000 82%, transparent);
+  mask-image: linear-gradient(#000 82%, transparent);
 }
 
 /*
@@ -2054,14 +2059,14 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
   function enhanceQuotes(content) {
     content.querySelectorAll('blockquote').forEach((quote) => {
-      if (nodeText(quote).length > 100) quote.classList.add('bcv-long-quote');
+      if (nodeText(quote).length > LONG_QUOTE_THRESHOLD) quote.classList.add('bcv-long-quote');
     });
 
     content.querySelectorAll('font, pre').forEach((node) => {
       const value = nodeText(node);
       if (/在\s*.+\s*的大作中提到|原文由|引用/i.test(value)) {
         node.classList.add('bcv-detected-quote');
-        if (value.length > 100) node.classList.add('bcv-long-quote');
+        if (value.length > LONG_QUOTE_THRESHOLD) node.classList.add('bcv-long-quote');
       }
     });
 
@@ -2086,7 +2091,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       content, map, region.start, region.end, 'bcv-detected-quote',
     );
 
-    if (wrapper && nodeText(wrapper).length > 100) {
+    if (wrapper && nodeText(wrapper).length > LONG_QUOTE_THRESHOLD) {
       wrapper.classList.add('bcv-long-quote');
     }
   }
