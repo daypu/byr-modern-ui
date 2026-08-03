@@ -295,6 +295,21 @@ html.${ROOT_CLASS} body {
   background: var(--bcv-bg) !important;
 }
 
+/*
+ * 深色兜底：原生页面的容器（#main / .b-content / 各层包裹）默认是白底，
+ * 凡是没被我们完整接管的区域——评论区缝隙、底部边缘、精彩回复区附近——
+ * 都会漏出那块白。这里把最外层几张皮也统一成主题底色，漏出来也不再晃眼。
+ * 只写背景色，不动前景，避免误伤原生控件的可读性。
+ */
+html.${ROOT_CLASS} body #main,
+html.${ROOT_CLASS} body #body,
+html.${ROOT_CLASS} body .main,
+html.${ROOT_CLASS} body .b-content,
+html.${ROOT_CLASS} body .b-body,
+html.${ROOT_CLASS} body .b-wrapper {
+  background-color: var(--bcv-bg) !important;
+}
+
 html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
   display: none !important;
 }
@@ -547,12 +562,12 @@ html.${ROOT_CLASS} .${ORIGINAL_CLASS} {
   color: var(--bcv-text);
   font-size: 14.5px;
   line-height: 1.66;
-  overflow-x: auto;
+  /* 容器本身不开横向滚动：overflow 会建立新的块格式化上下文，阻止子元素
+     的 margin 穿透，评论区卡片间的缝隙与底部边缘因此露出底下的原生白底，
+     深色主题下就是一条晃眼的白缝。真正的超宽内容（表格 / pre）各自保留
+     内部滚动，见下。 */
   overflow-wrap: anywhere;
   word-break: break-word;
-  overscroll-behavior-inline: contain;
-  scrollbar-width: thin;
-  -webkit-overflow-scrolling: touch;
 }
 
 /*
@@ -3638,6 +3653,27 @@ html.${SHELL_CLASS} #body,
 html.${SHELL_CLASS} .main,
 html.${SHELL_CLASS} .b-content {
   color: var(--bmui-text);
+}
+
+/*
+ * 深色下接管原生版面表格：外壳只改了 body 背景与上述四层的文字色，
+ * 原生表格里大量 <td> 与 <a> 仍是站点自己的深色文字，落到 #0f1319
+ * 的深底上就是黑底黑字——正是截图里那版「看不清的版面列表」。
+ * 只在深色块内生效，浅色保持原样，避免误伤原生页面的正常配色。
+ * 链接用主色；等级 / 未读角标等保留各自的强调色。
+ */
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main th,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #body td,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content td {
+  color: var(--bmui-text-2) !important;
+  border-color: var(--bmui-line) !important;
+}
+
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #main a,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] #body a,
+html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content a {
+  color: var(--bmui-primary) !important;
 }
 
 html.${SHELL_CLASS} #main input[type="text"],
