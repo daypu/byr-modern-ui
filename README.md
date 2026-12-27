@@ -1,12 +1,18 @@
 # 北邮人论坛 · Modern UI
 
+**[通过 Greasy Fork 安装或更新][install]** · [Greasy Fork 脚本主页](https://greasyfork.org/zh-CN/scripts/587838) · [GitHub 直装](https://raw.githubusercontent.com/daypu/byr-modern-ui/main/byr-modern-ui.user.js)
+
+[install]: https://update.greasyfork.org/scripts/587838/%E5%8C%97%E9%82%AE%E4%BA%BA%E8%AE%BA%E5%9D%9B%20%C2%B7%20Modern%20UI%EF%BC%88%E6%95%B4%E7%AB%99%E7%8E%B0%E4%BB%A3%E5%8C%96%E7%89%88%EF%BC%89.user.js
+
 为[北邮人论坛](https://bbs.byr.cn)经典版提供版面搜索、帖子阅读和翻页工具。脚本使用论坛原有的回复表单，支持浅色、深色和跟随系统。
 
-## 安装
+## 安装与更新
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)。
-2. [安装 main 分支的脚本](https://raw.githubusercontent.com/daypu/byr-modern-ui/main/byr-modern-ui.user.js)。试用本地修改时，在脚本管理器中新建脚本，用本地 [byr-modern-ui.user.js](byr-modern-ui.user.js) 的完整内容替换模板并保存。只启用一个版本。
+2. 点击 [Greasy Fork 安装链接][install]，在脚本管理器中确认安装。只需启用一个版本。
 3. 打开或刷新 [bbs.byr.cn](https://bbs.byr.cn)。新版前端 `/n/` 不启用经典版阅读界面。
+
+通过 Greasy Fork 安装后，可在脚本管理器中开启自动更新。想立即更新时，点击[同一链接][install]并确认更新。
 
 ## 使用
 
@@ -23,6 +29,8 @@
 搜索只筛选当前页。列表刷新会保留搜索词和光标位置。翻到帖子后续页时先显示本页回复，再加载楼主正文。同一帖连续翻页复用首页请求，离开帖子后释放。
 
 ## 开发与测试
+
+试用本地修改时，在脚本管理器中新建脚本，用本地 [byr-modern-ui.user.js](byr-modern-ui.user.js) 的完整内容替换模板并保存。测试期间请停用其他版本。
 
 脚本为单个文件，无需构建。使用 Node.js 22 运行无依赖测试。
 
