@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         北邮人论坛 · Modern UI（整站现代化版）
 // @namespace    https://bbs.byr.cn/
-// @version      6.7.0
-// @description  将经典论坛升级为现代产品 UI；正文宽度可在窄／标准／宽／满宽间切换，精彩回复渲染为可折叠的完整评论卡片，并为原生回复表单增加可同步的匿名回复开关。
+// @version      6.8.0
+// @description  优化北邮人论坛的版面和帖子阅读，支持多关键词搜索、单条引用展开、只看楼主、移动端翻页、深色模式和匿名回复同步。
 // @author       daypu
 // @homepageURL  https://github.com/daypu/byr-modern-ui
 // @supportURL   https://github.com/daypu/byr-modern-ui/issues
@@ -62,8 +62,8 @@
     currentUrl: location.href,
     rebuildTimer: 0,
     observer: null,
-    mounting: false,
-    lastSignature: '',
+    firstPage: null,
+    quoteObserver: null,
     preloadTimer: 0,
     booted: false,
     replyBinding: null,
@@ -111,7 +111,8 @@
   }
 
   function isArticleRoute() {
-    const route = `${location.pathname}${location.hash}`;
+    if (/^\/n(?:\/|$)/i.test(location.pathname)) return false;
+    const route = /^#!?\/?(?:article|board)\//i.test(location.hash) ? location.hash : location.pathname;
     const looksLikeArticle = /(?:^|\/)article\//i.test(route) || /#!?article\//i.test(route);
     if (!looksLikeArticle) return false;
 
@@ -153,21 +154,21 @@
     if (!root) return;
     root.classList.toggle(ROOT_CLASS, shouldRender());
     const theme = resolvedTheme();
+    const themeChanged = root.dataset.bcv4Theme !== theme;
     root.dataset.bcv4Theme = theme;
-    // 整站外壳按 data-bmui-theme 上色。一并写入，主题切换才会立刻同步，
-    // 否则要等对方 1800ms 的轮询才跟上，造成两段式闪烁。
+    // 整站外壳和帖子工具栏同时切换主题。
     root.dataset.bmuiTheme = theme;
     root.dataset.bcv4Quotes = state.collapseQuotes ? 'collapsed' : 'expanded';
     root.dataset.bcv4Width = state.width;
+    syncToolbar();
+    if (themeChanged) document.dispatchEvent(new CustomEvent('bcv4:themechange'));
     // 把“用户要求看原版”这一意图公开到 DOM 上。整站外壳是另一个独立的
     // IIFE，读不到这里的内存状态；没有这个标记，「临时原版」和「持久停用」
-    // 就只能摘掉帖子视图，外壳样式、悬浮翻页器和回到顶部按钮会照旧存在，
-    // 甚至在 1.8 秒后被轮询重新装回来。
+    // 就只能摘掉帖子视图，外壳样式、悬浮翻页器和回到顶部按钮会照旧存在。
     if (!state.enabled || state.temporaryOriginal) root.dataset.bcv4Off = '1';
     else delete root.dataset.bcv4Off;
 
-    // 仅在“是否显示原版”真正翻转时广播，让整站外壳立刻跟进；否则要等它
-    // 1.8 秒的轮询，用户会看到外壳延迟退场。
+    // 显示模式变化时通知整站外壳。
     const offFlag = root.dataset.bcv4Off || '';
     if (offFlag !== state.lastOffFlag) {
       state.lastOffFlag = offFlag;
@@ -200,7 +201,7 @@ html.${ROOT_CLASS} {
   --bcv-soft-2: #eef2f7;
   --bcv-text: #1d2430;
   --bcv-text-2: #556071;
-  --bcv-muted: #8a94a4;
+  --bcv-muted: #647084;
   --bcv-line: #e4e8ee;
   --bcv-line-strong: #d7dde6;
   --bcv-primary: #245eb7;
@@ -241,7 +242,7 @@ html.${ROOT_CLASS}[data-bcv4-theme="dark"] {
   --bcv-soft-2: #242b36;
   --bcv-text: #edf1f7;
   --bcv-text-2: #b5bfcc;
-  --bcv-muted: #808b9a;
+  --bcv-muted: #9ba9bb;
   --bcv-line: #2a323d;
   --bcv-line-strong: #36404d;
   --bcv-primary: #8bb3ff;
@@ -714,6 +715,35 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   mask-image: linear-gradient(#000 82%, transparent);
 }
 
+/* 使用实际排版高度判断是否截断。宽屏上即使超过字数阈值，也可能完整显示。 */
+#${APP_ID} .bcv-content .bcv-long-quote { display: block; }
+#${APP_ID} .bcv-long-quote[data-expanded="true"],
+#${APP_ID} .bcv-long-quote:not([data-overflow]) {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+#${APP_ID} .bcv-long-quote[data-expanded="true"] { max-height: none !important; }
+#${APP_ID} .bcv-quote-toggle {
+  display: none;
+  margin: 3px 0 7px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--bcv-primary);
+  background: var(--bcv-primary-soft);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
+#${APP_ID} .bcv-long-quote[data-overflow] + .bcv-quote-toggle { display: block; }
+html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
+#${APP_ID} .bcv-long-quote:focus-within {
+  max-height: none;
+  mask-image: none;
+}
+
 /*
  * 文本级引用是包在 <span> 里的，必须转成块级。上面那套引用样式
  * （padding / border-left / background / margin）是按块级元素写的：内联元素
@@ -797,7 +827,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   background: color-mix(in srgb, var(--bcv-soft) 66%, var(--bcv-surface));
 }
 
-#${APP_ID} .bcv-comment[hidden] {
+#${APP_ID} .bcv-comment[hidden],
+#${APP_ID} .bcv-featured-box[hidden] {
   display: none !important;
 }
 
@@ -885,10 +916,10 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   }
 
   #${APP_ID} .bcv-action {
-    min-height: 26px;
-    padding: 2px 9px;
+    min-height: 34px;
+    padding: 3px 10px;
     border-radius: 6px;
-    font-size: 10.5px;
+    font-size: 12px;
   }
 }
 
@@ -1066,6 +1097,14 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     display: none;
   }
 
+  #${APP_ID} .bcv-toolbar .bcv-button {
+    min-height: 36px;
+    font-size: 13px;
+    flex: 1 0 auto;
+  }
+  /* 手机正文已按视口自动铺满，不提供点了也不生效的宽度开关。 */
+  #${APP_ID} .bcv-toolbar .bcv-width { display: none; }
+
   #${APP_ID} .bcv-thread {
     padding: 15px 13px 14px;
     border-radius: 10px;
@@ -1082,7 +1121,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   #${APP_ID} .bcv-comment {
     grid-template-columns: 25px minmax(0, 1fr);
     column-gap: 7px;
-    padding: 8px 8px 7px;
+    padding: 11px 10px 9px;
   }
 
   #${APP_ID} .bcv-comment > .bcv-avatar {
@@ -1099,8 +1138,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   }
 
   #${APP_ID} .bcv-comment .bcv-content {
-    font-size: 13.8px;
+    font-size: 15px;
+    line-height: 1.65;
   }
+
+  #${APP_ID} .bcv-thread > .bcv-content { font-size: 16px; }
+  #${APP_ID} .bcv-comment-time, #${APP_ID} .bcv-floor, #${APP_ID} .bcv-meta { font-size: 12px; }
 
   #${APP_ID} .bcv-reply-panel {
     align-items: stretch;
@@ -1117,11 +1160,17 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     justify-content: center;
   }
 }
-`;
 
-  injectStyle(css);
-  applyRootState();
-  setPreloading(true);
+@media (max-width: 369px) {
+  #${APP_ID} .bcv-toolbar { padding: 4px; gap: 1px; }
+  #${APP_ID} .bcv-toolbar .bcv-button { padding-inline: 3px; font-size: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.${PRELOAD_CLASS} body::before { animation: none; }
+  #${APP_ID} .bcv-action, #${APP_ID} .bcv-button, #${APP_ID} .bcv-comment { transition: none; }
+}
+`;
 
   function injectStyle(value) {
     if (typeof GM_addStyle === 'function') {
@@ -1414,7 +1463,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const anonymous = isAnonymousName(visible);
     const displayName = anonymous ? '匿名用户' : (visible || header.senderId || '未知用户');
     const alias = anonymous ? shortAnonymousId(header.senderId) : '';
-    const key = header.senderId || authorLink || visible || `anonymous:${alias || 'unknown'}`;
+    const key = anonymous && (!header.senderId || /^(匿名(?:用户)?|anonymous|iwhisper)$/i.test(header.senderId))
+      ? '' : header.senderId || authorLink || visible;
 
     return {
       displayName,
@@ -2007,8 +2057,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const map = buildTextMap(root);
     // 必须从“--”本身开始删除；若从前一个换行开始，文本映射会跨过
     // 不产生字符的图片/视频节点，误删紧邻来源尾注的媒体内容。
-    const match = map.value.match(/--\s*\n\s*※\s*来源[：:][\s\S]{0,500}$/i);
-    if (!match || match.index === undefined) return;
+    let match = map.value.match(/--\s*\n\s*※\s*来源[：:][\s\S]{0,500}$/i);
+    if (!match) {
+      // 无分隔符时只匹配独立一行的本站尾注，保留正文中提到的来源。
+      match = map.value.match(/※[ \t]*来源[：:][ \t]*北邮人论坛(?:[ \t]*\[[^\]\n]{1,200}\])?\s*$/);
+      if (!match || map.value[match.index - 1] !== '\n') return;
+    }
     deleteMappedRange(root, map, match.index, map.value.length);
   }
 
@@ -2017,7 +2071,9 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       if (node.nodeType === Node.TEXT_NODE) return !(node.nodeValue || '').trim();
       if (node.nodeType !== Node.ELEMENT_NODE) return false;
       if (node.tagName === 'BR') return true;
-      return !nodeText(node) && !node.querySelector('img, video, iframe, audio, object');
+      // querySelector 只看后代，图片直接位于正文首尾时要保留节点自身。
+      const media = 'img, video, iframe, audio, object';
+      return !nodeText(node) && !node.matches(media) && !node.querySelector(media);
     };
 
     while (root.firstChild && removable(root.firstChild)) root.firstChild.remove();
@@ -2072,6 +2128,53 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
     wrapPlainTextQuote(content);
     dimQuoteAttribution(content);
+
+    // 嵌套引用只在最外层放一个按钮，展开单条不会改写全局偏好。
+    content.querySelectorAll('.bcv-long-quote').forEach((quote) => {
+      if (quote.parentElement.closest('.bcv-long-quote')) {
+        quote.classList.remove('bcv-long-quote');
+        return;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bcv-quote-toggle';
+      button.textContent = '展开这条引用';
+      button.setAttribute('aria-expanded', 'false');
+      button.addEventListener('click', () => setQuoteExpanded(quote, quote.dataset.expanded !== 'true'));
+      quote.after(button);
+    });
+  }
+
+  function setQuoteExpanded(quote, expanded) {
+    quote.dataset.expanded = String(expanded);
+    const button = quote.nextElementSibling;
+    button.setAttribute('aria-expanded', String(expanded));
+    button.textContent = expanded ? '收起这条引用' : '展开这条引用';
+  }
+
+  function observeQuotes(root) {
+    const quotes = root.querySelectorAll('.bcv-long-quote');
+    if (!quotes.length) return;
+    if (typeof ResizeObserver !== 'function') {
+      quotes.forEach((quote) => quote.toggleAttribute('data-overflow', true));
+      return;
+    }
+    state.quoteObserver ??= new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        if (!target.clientHeight || target.dataset.expanded === 'true') continue;
+        target.toggleAttribute('data-overflow', target.scrollHeight > target.clientHeight);
+      }
+    });
+    quotes.forEach((quote) => state.quoteObserver.observe(quote));
+  }
+
+  function toggleQuotes() {
+    state.collapseQuotes = !state.collapseQuotes;
+    setPref(PREF.quotes, state.collapseQuotes);
+    document.querySelectorAll(`#${APP_ID} .bcv-long-quote[data-expanded="true"]`).forEach((quote) => {
+      setQuoteExpanded(quote, false);
+    });
+    applyRootState();
   }
 
   /**
@@ -2137,20 +2240,10 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   }
 
   function getPageNumber() {
-    try {
-      const direct = new URL(location.href).searchParams.get('p');
-      if (direct && /^\d+$/.test(direct)) return Math.max(1, Number(direct));
-    } catch {
-      // 忽略 URL 解析失败。
-    }
-
-    const query = location.hash.split('?')[1];
-    if (query) {
-      const value = new URLSearchParams(query).get('p');
-      if (value && /^\d+$/.test(value)) return Math.max(1, Number(value));
-    }
-
-    return 1;
+    const query = /^#!?\/?article\//i.test(location.hash)
+      ? location.hash.split('?')[1] : location.search;
+    const value = new URLSearchParams(query).get('p');
+    return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 1;
   }
 
   function firstArticlePageUrl(urlLike) {
@@ -2159,7 +2252,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     // 哈希路由（#!article/board/id）的片段永远不会随 HTTP 请求发出，
     // 所以必须先把它换成可直接抓取的 /article/board/id 路径 URL，
     // 否则 recoverFirstPagePost() 拿到的响应会退回站点首页。
-    const hashRoute = url.hash.match(/^#!?article\/([^/?#]+)\/([^/?#]+)/i);
+    const hashRoute = url.hash.match(/^#!?\/?article\/([^/?#]+)\/([^/?#]+)/i);
     if (hashRoute) {
       const [, board, id] = hashRoute;
       const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
@@ -2172,6 +2265,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     }
 
     url.searchParams.delete('p');
+    url.hash = '';
     return url.href;
   }
 
@@ -2220,7 +2314,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       return '';
     }
 
-    const hashMatch = url.hash.match(/^#!?article\/([^/?#]+)\//i);
+    const hashMatch = url.hash.match(/^#!?\/?article\/([^/?#]+)\//i);
     if (hashMatch) return `${url.origin}/#!board/${hashMatch[1]}`;
 
     const pathMatch = url.pathname.match(/(?:^|\/)article\/([^/?#]+)\//i);
@@ -2265,6 +2359,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       // href 往往带着不同的查询串，拿 href 当键等于没去重。
       if (!source.href || !label || seen.has(label)) continue;
       if (!isSafeUrl(source.href)) continue;
+      // 首页回捞的是离线文档，没有站内 AJAX 监听器，不能代点投票按钮。
+      if (source.ownerDocument !== document && isAjaxActionHref(source.href)) continue;
       seen.add(label);
 
       result.push(makeActionLink(
@@ -2315,6 +2411,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       // 带修饰键的点击留给浏览器原生处理（<button> 本就不会导航）。
       if (!plainLeftClick) return;
 
+      if (!ajax && (source.ownerDocument !== document || !source.isConnected)) return;
       event.preventDefault();
       if (!source.isConnected) return;
       source.click();
@@ -2448,7 +2545,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return card;
   }
 
-  function normalizeActionLabel(label, href) {    const source = `${label} ${href}`;
+  function normalizeActionLabel(label, href) {
+    const source = `${label} ${href}`;
     if (/reply|回复|回帖/i.test(source)) return '↩ 回复';
     if (/edit|编辑/i.test(source)) return '编辑';
     if (/delete|删除/i.test(source)) return '删除';
@@ -2658,7 +2756,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const content = cloneContent(source);
     const compactText = nodeText(content);
 
-    if (!compactText && !content.querySelector('img, video, iframe')) return null;
+    if (!compactText && !content.querySelector('img, video, iframe, audio, object')) return null;
 
     return {
       source: post,
@@ -2770,7 +2868,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     return card;
   }
 
-  function makeUnavailableThread(titleValue) {
+  function makePendingThread(titleValue) {
     const card = document.createElement('article');
     card.className = 'bcv-thread bcv-thread-unavailable';
 
@@ -2781,7 +2879,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
     const notice = document.createElement('p');
     notice.className = 'bcv-thread-unavailable-notice';
-    notice.textContent = '原始楼层暂不可用，仅展示本页回复。';
+    notice.setAttribute('role', 'status');
+    notice.textContent = '正在加载楼主正文…';
     card.appendChild(notice);
 
     return card;
@@ -2800,7 +2899,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const head = document.createElement('div');
     head.className = 'bcv-comment-head';
 
-    const owner = postData.author.key === state.ownerKey;
+    const owner = Boolean(state.ownerKey) && postData.author.key === state.ownerKey;
     head.appendChild(makeAuthorBlock(postData, owner));
 
     if (postData.time) {
@@ -2863,56 +2962,38 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     count.textContent = `${commentCount} 条回复`;
     title.appendChild(count);
 
-    const ownerButton = makeButton(
-      state.onlyOwner ? '查看全部' : '只看楼主',
-      state.onlyOwner,
-      () => {
-        state.onlyOwner = !state.onlyOwner;
-        ownerButton.textContent = state.onlyOwner ? '查看全部' : '只看楼主';
-        ownerButton.setAttribute('aria-pressed', String(state.onlyOwner));
-        filterComments();
-      }
-    );
-
-    // 楼主身份没能确定时这个开关点了不会有任何反应，直接禁用并说明原因。
-    if (!state.ownerKey) {
-      ownerButton.disabled = true;
-      ownerButton.title = '无法确定楼主身份，暂不可用';
-    }
-
-    const quoteButton = makeButton(
-      state.collapseQuotes ? '展开引用' : '折叠引用',
-      state.collapseQuotes,
-      () => {
-        state.collapseQuotes = !state.collapseQuotes;
-        setPref(PREF.quotes, state.collapseQuotes);
-        applyRootState();
-        quoteButton.textContent = state.collapseQuotes ? '展开引用' : '折叠引用';
-        quoteButton.setAttribute('aria-pressed', String(state.collapseQuotes));
-      }
-    );
-
-    const themeButton = makeButton(
-      resolvedTheme() === 'dark' ? '浅色' : '深色',
-      false,
-      () => {
-        state.theme = resolvedTheme() === 'dark' ? 'light' : 'dark';
-        setPref(PREF.theme, state.theme);
-        applyRootState();
-        themeButton.textContent = resolvedTheme() === 'dark' ? '浅色' : '深色';
-      }
-    );
-
-    const widthButton = makeButton(WIDTH_LABELS[state.width], false, () => {
-      cycleWidth();
-      widthButton.textContent = WIDTH_LABELS[state.width];
-      widthButton.title = `正文宽度：${WIDTH_LABELS[state.width]}（点击切换）`;
+    const ownerButton = makeButton('只看楼主', false, () => {
+      state.onlyOwner = !state.onlyOwner;
+      filterComments();
     });
-    widthButton.title = `正文宽度：${WIDTH_LABELS[state.width]}（点击切换）`;
+    ownerButton.classList.add('bcv-owner-filter');
+
+    const quoteButton = makeButton('', state.collapseQuotes, toggleQuotes);
+    quoteButton.classList.add('bcv-quotes');
+    const themeButton = makeButton('', false, () => {
+      state.theme = resolvedTheme() === 'dark' ? 'light' : 'dark';
+      setPref(PREF.theme, state.theme);
+      applyRootState();
+    });
+    themeButton.classList.add('bcv-theme');
+    const widthButton = makeButton('', false, cycleWidth);
+    widthButton.classList.add('bcv-width');
 
     const originalButton = makeButton('临时原版', false, showTemporaryOriginal);
     toolbar.append(title, ownerButton, quoteButton, widthButton, themeButton, originalButton);
+    syncToolbar(toolbar);
     return toolbar;
+  }
+
+  function syncToolbar(toolbar = document.querySelector(`#${APP_ID} .bcv-toolbar`)) {
+    if (!toolbar) return;
+    const quote = toolbar.querySelector('.bcv-quotes');
+    quote.textContent = state.collapseQuotes ? '展开引用' : '折叠引用';
+    quote.setAttribute('aria-pressed', String(state.collapseQuotes));
+    const width = toolbar.querySelector('.bcv-width');
+    width.textContent = WIDTH_LABELS[state.width];
+    width.title = `正文宽度：${WIDTH_LABELS[state.width]}（点击切换）`;
+    toolbar.querySelector('.bcv-theme').textContent = document.documentElement.dataset.bcv4Theme === 'dark' ? '浅色' : '深色';
   }
 
   function cycleWidth() {
@@ -2967,7 +3048,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const wrapped = control.closest('label');
     if (wrapped) pieces.push(nodeText(wrapped));
 
-    if (control.parentElement) {
+    // 两个复选框并排时，父容器的“匿名”不能算到另一个选项头上。
+    if (control.parentElement?.querySelectorAll('input[type="checkbox"], input[type="radio"]').length === 1) {
       pieces.push(nodeText(control.parentElement));
     }
 
@@ -3005,6 +3087,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
       for (const control of controls) {
         if (control.closest(`#${APP_ID}`)) continue;
+        if (form && control.form && control.form !== form) continue;
 
         const descriptor = labelTextForControl(control);
         let score = 0;
@@ -3053,7 +3136,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
     requestAnimationFrame(() => {
       target.scrollIntoView({
-        behavior: 'smooth',
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
         block: 'center',
       });
 
@@ -3134,8 +3217,10 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
           checkbox.checked = nativeAnonymous.checked;
         }
 
-        checkbox.disabled = nativeAnonymous.disabled;
-        toggle.dataset.disabled = String(Boolean(nativeAnonymous.disabled));
+        if (checkbox.disabled !== nativeAnonymous.disabled) {
+          checkbox.disabled = nativeAnonymous.disabled;
+          toggle.dataset.disabled = String(nativeAnonymous.disabled);
+        }
       }, 600);
 
       binding.signal.addEventListener('abort', () => {
@@ -3158,13 +3243,29 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     const app = document.getElementById(APP_ID);
     if (!app) return;
 
-    // 楼主身份未知时（第 2 页及以后首页回捞失败），每条评论的 authorKey
-    // 都不等于空串，逐条比较会把整个列表隐藏干净。此时只能全部显示。
-    const canFilter = state.onlyOwner && Boolean(state.ownerKey);
+    const active = state.onlyOwner && Boolean(state.ownerKey);
+    const button = app.querySelector('.bcv-owner-filter');
+    button.disabled = !state.ownerKey;
+    button.title = state.ownerKey ? '' : '无法确定楼主身份，暂不可用';
+    button.textContent = active ? '查看全部' : '只看楼主';
+    button.setAttribute('aria-pressed', String(active));
 
-    app.querySelectorAll('.bcv-comment').forEach((comment) => {
-      comment.hidden = canFilter && comment.dataset.authorKey !== state.ownerKey;
+    // 精彩回复是普通楼层的摘要，没有可靠的匿名作者标识，筛选时整个收起。
+    const featured = app.querySelector('.bcv-featured-box');
+    if (featured) featured.hidden = active;
+    const list = app.querySelector(':scope > .bcv-comments');
+    const comments = list.querySelectorAll('.bcv-comment');
+    let visible = 0;
+    comments.forEach((comment) => {
+      comment.hidden = active && comment.dataset.authorKey !== state.ownerKey;
+      if (!comment.hidden) visible += 1;
     });
+    const head = app.querySelector(':scope > .bcv-section-head');
+    head.querySelector('h2').textContent = active ? '楼主回复' : '全部评论';
+    head.querySelector('span').textContent = active ? `本页 ${visible} 条` : `${head.dataset.total} 条`;
+    const empty = list.querySelector('.bcv-empty');
+    empty.hidden = visible > 0;
+    empty.textContent = active ? '本页没有楼主回复。' : '暂时还没有回复。';
   }
 
   function collectArticleChromeNodes(root = document) {
@@ -3187,23 +3288,32 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     });
   }
 
-  function removeView() {
+  function removeView(keepFirstPage = false) {
+    if (!keepFirstPage) {
+      state.firstPage?.controller.abort();
+      state.firstPage = null;
+    }
+    state.quoteObserver?.disconnect();
     state.replyBinding?.abort?.();
     state.replyBinding = null;
     document.getElementById(APP_ID)?.remove();
     showOriginal();
-    state.lastSignature = '';
   }
 
-  function postsSignature(posts) {
-    const first = posts[0];
-    const last = posts[posts.length - 1];
-    return `${location.href}|${posts.length}|${nodeText(first).slice(0, 80)}|${nodeText(last).slice(-80)}`;
+  // 仅在连续阅读同一帖时共用一次首页请求。离开帖子、切原版时立即中止。
+  function loadFirstPage(url) {
+    if (state.firstPage?.url === url) return state.firstPage.promise;
+    state.firstPage?.controller.abort();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const promise = recoverFirstPagePost(url, controller.signal).finally(() => clearTimeout(timer));
+    state.firstPage = { url, controller, promise };
+    return promise;
   }
 
-  async function recoverFirstPagePost(firstPageUrl) {
+  async function recoverFirstPagePost(firstPageUrl, signal) {
     try {
-      const response = await window.fetch(firstPageUrl, { credentials: 'same-origin' });
+      const response = await window.fetch(firstPageUrl, { credentials: 'same-origin', signal });
       if (!response.ok) return null;
 
       const html = await response.text();
@@ -3226,58 +3336,34 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     }
   }
 
-  async function mountView(force = false) {
-    if (state.mounting) return false;
+  async function mountView() {
     applyRootState();
-
     if (!shouldRender()) {
       setPreloading(false);
       removeView();
-      return false;
+      return;
     }
 
     const nodes = collectPostNodes();
     if (!nodes.length) {
-      // 文档已经加载完却仍然找不到帖子节点（被删帖、无权限、版面改版），
-      // 就是确定性失败，必须立刻放掉遮罩，而不是让用户对着空白页等
-      // 8 秒兜底超时。仍在加载中时才继续等待。
+      if (document.getElementById(APP_ID)) removeView();
       if (document.readyState === 'complete') setPreloading(false);
-      return false;
+      return;
     }
 
-    const signature = postsSignature(nodes);
-    if (!force && document.getElementById(APP_ID) && signature === state.lastSignature) {
-      hideOriginal(nodes);
-      hideOriginal(collectArticleChromeNodes());
-      setPreloading(false);
-      return true;
-    }
-
-    state.mounting = true;
     const requestedUrl = location.href;
     try {
       const parsed = dedupePosts(nodes.map(parsePost).filter(Boolean));
       if (!parsed.length) {
-        // 找到了帖子节点却一条都解析不出来：确定性失败，还原原生页面。
+        removeView();
         setPreloading(false);
-        return false;
+        return;
       }
 
+      // 先挂载本页回复，首页请求再慢也不阻塞阅读。
       const pageNumber = getPageNumber();
-      const recoveredOriginal = pageNumber > 1
-        ? await recoverFirstPagePost(firstArticlePageUrl(requestedUrl))
-        : null;
-
-      if (location.href !== requestedUrl || !shouldRender()) {
-        scheduleRebuild(0, true);
-        return false;
-      }
-
-      const { threadPost, comments } = resolveThreadPosts(parsed, pageNumber, recoveredOriginal);
-
-      document.getElementById(APP_ID)?.remove();
-      showOriginal();
-
+      const { threadPost, comments } = resolveThreadPosts(parsed, pageNumber, null);
+      removeView(pageNumber > 1);
       state.ownerKey = threadPost?.author?.key || '';
       const threadTitle = findDocumentTitle(threadPost?.source ?? null, threadPost?.header?.title ?? '');
 
@@ -3290,7 +3376,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       app.id = APP_ID;
       app.setAttribute('aria-label', '现代评论区视图');
       app.appendChild(makeToolbar(displayCommentCount));
-      app.appendChild(threadPost ? makeThread(threadPost, threadTitle) : makeUnavailableThread(threadTitle));
+      app.appendChild(threadPost ? makeThread(threadPost, threadTitle) : makePendingThread(threadTitle));
 
       // 精彩回复区块自身不带日期，但它引用的楼层就在本页评论里，
       // 用楼层号建一张时间表把日期补回去。
@@ -3328,6 +3414,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
         featuredBox.appendChild(featuredSection);
 
         featuredBox.addEventListener('toggle', () => {
+          if (!featuredBox.isConnected) return;
           state.featuredOpen = featuredBox.open;
           setPref(PREF.featured, featuredBox.open);
         });
@@ -3337,6 +3424,8 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
       const sectionHead = document.createElement('div');
       sectionHead.className = 'bcv-section-head';
+      sectionHead.dataset.total = String(displayCommentCount);
+      sectionHead.setAttribute('aria-live', 'polite');
       const heading = document.createElement('h2');
       heading.textContent = '全部评论';
       const count = document.createElement('span');
@@ -3348,35 +3437,54 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
       commentsSection.className = 'bcv-comments';
       commentsSection.setAttribute('aria-label', '评论列表');
 
-      if (!comments.length) {
-        const empty = document.createElement('div');
-        empty.className = 'bcv-empty';
-        empty.textContent = '暂时还没有回复。';
-        commentsSection.appendChild(empty);
-      } else {
-        comments.forEach((post) => commentsSection.appendChild(makeComment(post)));
-      }
-
+      const cards = comments.map(makeComment);
+      const empty = document.createElement('div');
+      empty.className = 'bcv-empty';
+      commentsSection.append(...cards, empty);
       app.appendChild(commentsSection);
       const bottom = makeBottomBar();
       if (bottom) app.appendChild(bottom);
 
-      const parent = nodes[0].parentNode;
-      if (!parent) {
-        // 插入点在解析期间被站点脚本摘走了，无处挂载，还原原生页面。
-        setPreloading(false);
-        return false;
-      }
-
-      parent.insertBefore(app, nodes[0]);
+      nodes[0].before(app);
       hideOriginal(nodes);
       hideOriginal(collectArticleChromeNodes());
       filterComments();
-      state.lastSignature = signature;
+      observeQuotes(app);
       setPreloading(false);
-      return true;
-    } finally {
-      state.mounting = false;
+      if (pageNumber <= 1) return;
+
+      const original = await loadFirstPage(firstArticlePageUrl(requestedUrl));
+      if (!app.isConnected || location.href !== requestedUrl || !shouldRender()) return;
+      if (!original) {
+        app.querySelector('.bcv-thread-unavailable-notice').textContent = '楼主正文暂不可用，仅展示本页回复。';
+        state.firstPage = null;
+        return;
+      }
+
+      // 保留已显示的回复节点与阅读状态，只补正文、楼主标记和可能的重复楼层。
+      state.ownerKey = original.author.key;
+      const thread = makeThread(original, original.header.title || threadTitle);
+      app.querySelector('.bcv-thread').replaceWith(thread);
+      observeQuotes(thread);
+      const replies = new Set(resolveThreadPosts(parsed, pageNumber, original).comments);
+      comments.forEach((post, index) => {
+        if (!replies.has(post)) {
+          cards[index].remove();
+        } else if (state.ownerKey && post.author.key === state.ownerKey) {
+          cards[index].querySelector('.bcv-author-main').replaceWith(makeAuthorBlock(post, true));
+        }
+      });
+      if (totalCommentCount === null) {
+        const total = commentsSection.querySelectorAll('.bcv-comment').length;
+        sectionHead.dataset.total = String(total);
+        app.querySelector('.bcv-toolbar-count').textContent = `${total} 条回复`;
+      }
+      filterComments();
+    } catch (error) {
+      if (location.href !== requestedUrl) return;
+      removeView();
+      setPreloading(false);
+      console.warn('[BYR Modern UI] 帖子渲染失败，已恢复原版', error);
     }
   }
 
@@ -3392,7 +3500,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     state.onlyOwner = false;
     applyRootState();
     setPreloading(true);
-    scheduleRebuild(0, true);
+    scheduleRebuild(0);
   }
 
   function setPersistentEnabled(value) {
@@ -3403,61 +3511,60 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
 
     if (value) {
       setPreloading(true);
-      scheduleRebuild(0, true);
+      scheduleRebuild(0);
     } else {
       setPreloading(false);
       removeView();
     }
   }
 
-  function scheduleRebuild(delay = 120, force = false) {
+  function scheduleRebuild(delay = 120) {
     clearTimeout(state.rebuildTimer);
-    state.rebuildTimer = window.setTimeout(() => mountView(force), delay);
+    state.rebuildTimer = window.setTimeout(mountView, delay);
   }
 
   function observePage() {
+    const sources = 'table.article, .a-wrap, .a-content-wrap, #nice_view, .a-nice-comment-item, textarea, input[type="checkbox"], input[type="radio"]';
     state.observer?.disconnect();
     state.observer = new MutationObserver((mutations) => {
-      if (!shouldRender() || state.mounting) return;
-
-      const app = document.getElementById(APP_ID);
-      let relevant = !app;
-
-      if (!relevant) {
-        relevant = mutations.some((mutation) => {
-          if (mutation.target instanceof Element && mutation.target.closest(`#${APP_ID}`)) return false;
-
-          return [...mutation.addedNodes, ...mutation.removedNodes].some((node) => {
-            if (!(node instanceof Element)) return false;
-            if (node.id === APP_ID || node.closest?.(`#${APP_ID}`)) return false;
-            return node.matches?.('table.article, .a-wrap, .a-content-wrap') ||
-              Boolean(node.querySelector?.('table.article, .a-wrap, .a-content-wrap'));
-          });
+      if (!shouldRender()) return;
+      const missing = !document.getElementById(APP_ID);
+      const relevant = mutations.some(({ target, addedNodes, removedNodes }) => {
+        const parent = target instanceof Element ? target : target.parentElement;
+        if (parent?.closest(`#${APP_ID}, .bmui-floating-pager, .bmui-pager`)) return false;
+        if (parent?.closest('.a-content-wrap, .a-content, .article-content, .a-nice-comment-content')) return true;
+        return [...addedNodes, ...removedNodes].some((node) => {
+          if (!(node instanceof Element)) return false;
+          if (node.id === APP_ID) return missing;
+          return node.matches(sources) || Boolean(node.querySelector(sources));
         });
-      }
-
-      if (relevant) scheduleRebuild(160, true);
+      });
+      if (relevant) scheduleRebuild();
     });
-
     state.observer.observe(document.documentElement, {
       childList: true,
+      characterData: true,
       subtree: true,
     });
   }
 
   function handleRouteChange() {
     if (state.currentUrl === location.href) return;
+    const sameThread = isArticleRoute() &&
+      firstArticlePageUrl(state.currentUrl) === firstArticlePageUrl(location.href);
     state.currentUrl = location.href;
+    document.dispatchEvent(new CustomEvent('bcv4:routechange'));
     state.temporaryOriginal = false;
-    state.onlyOwner = false;
-    removeView();
+    if (!sameThread) state.onlyOwner = false;
+    removeView(sameThread && getPageNumber() > 1);
     applyRootState();
     setPreloading(true);
-    scheduleRebuild(40, true);
+    scheduleRebuild(40);
   }
 
   function cycleTheme() {
     const order = ['auto', 'light', 'dark'];
+    resolvedTheme();
     const current = order.indexOf(state.theme);
     state.theme = order[(current + 1) % order.length];
     setPref(PREF.theme, state.theme);
@@ -3470,18 +3577,16 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     GM_registerMenuCommand('持久停用评论区视图', () => setPersistentEnabled(false));
     GM_registerMenuCommand('切换主题：自动 / 浅色 / 深色', cycleTheme);
     GM_registerMenuCommand('切换正文宽度：窄 / 标准 / 宽 / 满宽', cycleWidth);
-    GM_registerMenuCommand('切换引用折叠', () => {
-      state.collapseQuotes = !state.collapseQuotes;
-      setPref(PREF.quotes, state.collapseQuotes);
-      applyRootState();
-    });
+    GM_registerMenuCommand('切换引用折叠', toggleQuotes);
   }
 
+  document.addEventListener('bmui:themechange', applyRootState);
   darkMedia?.addEventListener?.('change', () => {
     if (state.theme === 'auto') applyRootState();
   });
 
   document.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.defaultPrevented || !state.enabled || !isArticleRoute()) return;
     if (!event.altKey || !event.shiftKey || event.key.toLowerCase() !== 'c') return;
     event.preventDefault();
 
@@ -3509,32 +3614,31 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
   function boot() {
     if (state.booted || !document.documentElement) return;
     state.booted = true;
-
+    injectStyle(css);
     applyRootState();
     setPreloading(true);
     observePage();
-    scheduleRebuild(0, true);
-
-    // 页面脚本可能在首次加载后替换正文。持续检查可保证刷新后视图不会消失。
-    window.setInterval(() => {
-      if (!shouldRender()) return;
-      const app = document.getElementById(APP_ID);
-      const posts = collectPostNodes();
-      if (!app && posts.length) mountView(true);
-      else if (app && posts.length) {
-        hideOriginal(posts);
-        setPreloading(false);
-      }
-    }, 1200);
+    if (shouldRender()) scheduleRebuild(0);
   }
 
-  // 不等待 DOMContentLoaded：从 HTML 流中一出现帖子节点就立即重建，
-  // 这样首屏不会先绘制旧论坛，再突然切换到现代界面。
-  boot();
+  // document-start 时 <html> 也可能尚未创建。
+  if (document.documentElement) {
+    boot();
+  } else {
+    const ready = new MutationObserver(() => {
+      if (!document.documentElement) return;
+      ready.disconnect();
+      boot();
+    });
+    ready.observe(document, { childList: true });
+  }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-      scheduleRebuild(0, true);
+      if (shouldRender()) scheduleRebuild(0);
+    }, { once: true });
+    window.addEventListener('load', () => {
+      if (!document.getElementById(APP_ID)) setPreloading(false);
     }, { once: true });
   }
 })();
@@ -3559,6 +3663,7 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     boardOriginal: false,
     mutationTimer: 0,
     activePager: null,
+    pagerObserver: null,
     backToTopAbort: null,
   };
 
@@ -3584,10 +3689,12 @@ html.${ROOT_CLASS}[data-bcv4-quotes="collapsed"]
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* no-op */ }
   };
 
-  const routeText = () => `${location.pathname}${location.search}${location.hash}`;
+  // SPA 切页后地址栏可能仍保留上一页的 pathname 和 ?p=，只读当前路由。
+  const hasHashRoute = (url) => /^#!?\/?(?:article|board)\//i.test(url.hash);
+  const routeText = (url = location) => hasHashRoute(url) ? url.hash.split('?')[0] : url.pathname;
   const isNewFrontend = () => /^\/n(?:\/|$)/i.test(location.pathname);
-  const isBoardRoute = () => /(?:^|\/)board(?:\/|\?|$)/i.test(routeText()) || /#!?board\//i.test(routeText());
-  const isArticleRouteV6 = () => /(?:^|\/)article(?:\/|\?|$)/i.test(routeText()) || /#!?article\//i.test(routeText());
+  const isBoardRoute = () => /^(?:#!?)?\/?board(?:\/|$)/i.test(routeText());
+  const isArticleRouteV6 = () => Boolean(routeKey(location.href, 'article'));
 
   const css = String.raw`
 html.${SHELL_CLASS} {
@@ -3596,7 +3703,7 @@ html.${SHELL_CLASS} {
   --bmui-surface-2: #f8fafc;
   --bmui-text: #172033;
   --bmui-text-2: #536076;
-  --bmui-muted: #8a95a7;
+  --bmui-muted: #626f84;
   --bmui-line: #e3e8f0;
   --bmui-line-strong: #d5dce7;
   --bmui-primary: #245fc7;
@@ -3620,7 +3727,7 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] {
   --bmui-surface-2: #1e242d;
   --bmui-text: #edf2f8;
   --bmui-text-2: #b7c0cd;
-  --bmui-muted: #818c9c;
+  --bmui-muted: #9ba9bb;
   --bmui-line: #2a323d;
   --bmui-line-strong: #394352;
   --bmui-primary: #8bb4ff;
@@ -3645,6 +3752,7 @@ html.${SHELL_CLASS} body {
 }
 
 html.${SHELL_CLASS} a:focus-visible,
+html.${SHELL_CLASS} summary:focus-visible,
 html.${SHELL_CLASS} button:focus-visible,
 html.${SHELL_CLASS} input:focus-visible,
 html.${SHELL_CLASS} textarea:focus-visible,
@@ -3675,9 +3783,7 @@ html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content td {
   border-color: var(--bmui-line) !important;
 }
 
-html.${SHELL_CLASS}[data-bmui-theme="dark"] #main a,
-html.${SHELL_CLASS}[data-bmui-theme="dark"] #body a,
-html.${SHELL_CLASS}[data-bmui-theme="dark"] .b-content a {
+html.${SHELL_CLASS}[data-bmui-theme="dark"] :is(#main, #body, .b-content) a:not(:where(#${BOARD_APP_ID} *, #${ARTICLE_APP_ID} *)) {
   color: var(--bmui-primary) !important;
 }
 
@@ -3863,12 +3969,12 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] #${ARTICLE_APP_ID} .bcv-content {
 }
 
 html.${SHELL_CLASS} #main input[type="text"],
-html.${SHELL_CLASS} #main input[type="search"],
+html.${SHELL_CLASS} #main input[type="search"]:not(.bmui-board-search input),
 html.${SHELL_CLASS} #main input[type="password"],
 html.${SHELL_CLASS} #main textarea,
 html.${SHELL_CLASS} #main select,
 html.${SHELL_CLASS} .b-content input[type="text"],
-html.${SHELL_CLASS} .b-content input[type="search"],
+html.${SHELL_CLASS} .b-content input[type="search"]:not(.bmui-board-search input),
 html.${SHELL_CLASS} .b-content textarea,
 html.${SHELL_CLASS} .b-content select {
   min-height: 36px;
@@ -3920,6 +4026,7 @@ html.${SHELL_CLASS} .b-content button:not([class*="bcv-"]):not([class*="bmui-"])
 }
 
 #${BOARD_APP_ID} a { text-decoration: none !important; }
+#${BOARD_APP_ID} [hidden] { display: none !important; }
 
 .bmui-board-header {
   position: sticky;
@@ -3952,6 +4059,10 @@ html.${SHELL_CLASS} .b-content button:not([class*="bcv-"]):not([class*="bmui-"])
 }
 .bmui-board-heading p {
   margin: 2px 0 0;
+  line-height: 1.4;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--bmui-muted);
   font-size: 12px;
 }
@@ -3960,20 +4071,33 @@ html.${SHELL_CLASS} .b-content button:not([class*="bcv-"]):not([class*="bmui-"])
   position: relative;
   min-width: 0;
 }
-.bmui-board-search::before {
-  content: "⌕";
+.bmui-board-search::before,
+.bmui-board-search::after {
+  content: "";
   position: absolute;
-  left: 11px;
-  top: 50%;
-  transform: translateY(-52%);
+  left: 12px;
+  top: calc(50% - 8px);
+  width: 13px;
+  height: 13px;
+  border: 1.7px solid currentColor;
+  border-radius: 50%;
   color: var(--bmui-muted);
-  font-size: 16px;
   pointer-events: none;
+}
+.bmui-board-search::after {
+  top: calc(50% + 4px);
+  left: 22px;
+  width: 6px;
+  height: 2px;
+  border: 0;
+  border-radius: 2px;
+  background: currentColor;
+  transform: rotate(45deg);
 }
 .bmui-board-search input {
   width: 100%;
   height: 38px;
-  padding: 7px 34px 7px 34px !important;
+  padding: 7px 10px 7px 35px !important;
   border: 1px solid var(--bmui-line) !important;
   border-radius: 10px !important;
   background: var(--bmui-surface-2) !important;
@@ -3981,7 +4105,11 @@ html.${SHELL_CLASS} .b-content button:not([class*="bcv-"]):not([class*="bmui-"])
   font: inherit !important;
   font-size: 14px !important;
 }
+.bmui-board-search input::placeholder { color: var(--bmui-muted); }
+.bmui-board-search input:focus + kbd,
+.bmui-board-search input:not(:placeholder-shown) + kbd { display: none; }
 .bmui-board-search kbd {
+  pointer-events: none;
   position: absolute;
   right: 9px;
   top: 50%;
@@ -4128,7 +4256,7 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { ba
 
 .bmui-topic-meta {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(28%, 1fr) minmax(0, max-content);
   align-items: end;
   gap: 10px;
   margin-top: auto;
@@ -4146,6 +4274,7 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { ba
 }
 .bmui-topic-author strong { color: var(--bmui-text-2); font-weight: 650; }
 .bmui-topic-stats {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -4153,6 +4282,7 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { ba
   font-variant-numeric: tabular-nums;
 }
 .bmui-topic-replies {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -4232,10 +4362,12 @@ html.${SHELL_CLASS}[data-bcv4-theme="dark"] .bmui-badge[data-kind="digest"] { ba
 
 .bmui-pinned-grid { padding: 0 10px 10px; }
 
+html.${SHELL_CLASS}:not(.bmui-board-original) .bmui-original-board-control,
 .bmui-original-topic-table { display: none !important; }
 html.bmui-board-original .bmui-original-topic-table { display: revert !important; }
-html.bmui-board-original #${BOARD_APP_ID} .bmui-topic-grid,
-html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important; }
+html.bmui-board-original #${BOARD_APP_ID} :is(.bmui-board-body, .bmui-board-search, .bmui-board-heading p) { display: none !important; }
+html.bmui-board-original .bmui-board-header { grid-template-columns: minmax(0, 1fr) auto; }
+html.bmui-board-original .bmui-board-actions { grid-column: 2; grid-row: 1; }
 
 /* Unified pagination */
 .bmui-pager {
@@ -4251,7 +4383,7 @@ html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important
   background: var(--bmui-surface);
   box-shadow: var(--bmui-shadow-sm);
 }
-#${BOARD_APP_ID} > .bmui-pager { width: 100%; }
+#${BOARD_APP_ID} .bmui-pager { width: 100%; }
 .bmui-page-button,
 .bmui-page-number {
   appearance: none;
@@ -4288,6 +4420,8 @@ html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important
   opacity: .36;
   pointer-events: none;
 }
+.bmui-page-options { display: contents; }
+.bmui-page-switch { display: none; }
 .bmui-page-info {
   min-width: 62px;
   color: var(--bmui-muted);
@@ -4313,6 +4447,8 @@ html.bmui-board-original #${BOARD_APP_ID} .bmui-pager { display: none !important
   backdrop-filter: blur(17px) saturate(145%);
   transform: translateX(-50%);
 }
+.bmui-floating-pager[hidden],
+body:has(textarea:focus, [contenteditable="true"]:focus) .bmui-floating-pager { display: none; }
 .bmui-floating-pager .bmui-page-button { min-width: 46px; height: 42px; }
 .bmui-floating-pager .bmui-page-info { padding: 0 5px; font-weight: 680; }
 
@@ -4359,19 +4495,53 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
 @media (max-width: 720px) {
   #${BOARD_APP_ID} { width: min(calc(100% - 10px), 1120px); margin-top: 5px; }
-  .bmui-board-header { top: 3px; padding: 8px; border-radius: 11px; }
+  .bmui-board-header {
+    top: 3px;
+    padding: 9px 10px;
+    border-radius: 11px;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 8px;
+  }
   .bmui-board-heading h1 { font-size: 18px; }
-  .bmui-board-actions { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+  .bmui-board-search { grid-column: 2; grid-row: 1; }
+  .bmui-board-search input { font-size: 16px !important; height: 40px; }
+  .bmui-board-search kbd { display: none; }
+  .bmui-board-actions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-width: 0;
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+  }
+  .bmui-board-actions > * { flex: 1 0 auto; min-height: 38px; padding: 6px 7px; font-size: 13px; }
   .bmui-board-actions::-webkit-scrollbar { display: none; }
   .bmui-topic-grid { grid-template-columns: 1fr; gap: 8px; }
   .bmui-topic-card { min-height: 96px; padding: 12px 13px 10px; border-radius: 11px; }
   .bmui-topic-title { font-size: 16px; }
   .bmui-topic-meta { padding-top: 9px; }
-  .bmui-pager { width: calc(100% - 8px); overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
-  .bmui-pager::-webkit-scrollbar { display: none; }
-  .bmui-page-button, .bmui-page-number { flex: 0 0 auto; min-width: 40px; height: 40px; }
+  .bmui-pager { box-sizing: border-box; width: 100%; flex-wrap: wrap; }
+  .bmui-pager .bmui-page-switch {
+    display: inline-flex;
+    background: var(--bmui-primary);
+    color: var(--bmui-on-primary) !important;
+    font-variant-numeric: tabular-nums;
+  }
+  .bmui-page-switch::after { content: "▾"; margin-left: 6px; }
+  .bmui-page-switch[aria-expanded="true"]::after { content: "▴"; }
+  .bmui-page-options { display: none; }
+  .bmui-page-switch[aria-expanded="true"] + .bmui-page-options {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    order: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+  }
+  .bmui-page-button, .bmui-page-number { flex: 0 0 auto; min-width: 40px; height: 40px; padding: 0 7px; }
   .bmui-floating-pager { bottom: max(8px, env(safe-area-inset-bottom)); }
-  .bmui-floating-pager .bmui-page-button { min-width: 50px; height: 44px; }
+  .bmui-floating-pager .bmui-page-button { min-width: 50px; height: 44px; padding: 0; }
   #bmui-back-to-top { right: 8px; bottom: 64px; }
 }
 
@@ -4392,7 +4562,8 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     (document.head || document.documentElement)?.appendChild(style);
   }
 
-  injectCss(css);
+  if (document.documentElement) injectCss(css);
+  else document.addEventListener('DOMContentLoaded', () => injectCss(css), { once: true });
 
   // bbs.byr.cn 是不带 viewport 的旧站，手机浏览器会按 ~980px 布局视口渲染，
   // 于是本脚本所有 max-width 断点（680 / 720 / 900px）永远不触发，移动端
@@ -4409,7 +4580,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     (document.head || document.documentElement)?.appendChild(meta);
   }
 
-  ensureViewport();
+  if (!shellDisabled()) ensureViewport();
 
   /**
    * 用户是否要求看原版界面。
@@ -4427,19 +4598,16 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   function teardownShell() {
     const root = document.documentElement;
     root?.classList.remove(SHELL_CLASS, 'bmui-board-original');
+    document.querySelector('meta[data-bmui-viewport]')?.remove();
 
     uiState.backToTopAbort?.abort();
     uiState.backToTopAbort = null;
 
-    document.getElementById(BOARD_APP_ID)?.remove();
+    clearBoard();
     document.getElementById('bmui-back-to-top')?.remove();
-    document.querySelectorAll('.bmui-floating-pager, .bmui-article-top-pager, .bmui-article-bottom-pager')
+    clearFloatingPager();
+    document.querySelectorAll('.bmui-article-top-pager, .bmui-article-bottom-pager')
       .forEach((node) => node.remove());
-    document.querySelectorAll('.bmui-original-topic-table')
-      .forEach((node) => node.classList.remove('bmui-original-topic-table'));
-
-    uiState.boardSignature = '';
-    uiState.activePager = null;
   }
 
   function syncShell() {
@@ -4492,20 +4660,17 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       anchor.closest('.topic-item, .board-item, .b-item, .list-item')
     ));
 
-    const validRows = rowCandidates.filter((row) => {
-      const anchor = topicAnchorIn(row);
-      const content = text(row);
-      return Boolean(anchor && text(anchor).length >= 2 && content.length >= text(anchor).length);
+    const validRows = rowCandidates.filter((row) => text(topicAnchorIn(row)).length >= 2);
+
+    const tableCounts = new Map();
+    const rowTables = validRows.map((row) => {
+      const table = row.closest('table');
+      if (table) tableCounts.set(table, (tableCounts.get(table) || 0) + 1);
+      return table;
     });
-
-    const tables = unique(validRows.map((row) => row.closest('table')))
-      .filter((table) => {
-        const count = validRows.filter((row) => table.contains(row)).length;
-        return count >= 2;
-      });
-
+    const tables = [...tableCounts.keys()].filter((table) => tableCounts.get(table) >= 2);
     if (tables.length) {
-      const rows = validRows.filter((row) => tables.some((table) => table.contains(row)));
+      const rows = validRows.filter((_, i) => tableCounts.get(rowTables[i]) >= 2);
       return { rows, containers: tables };
     }
 
@@ -4591,7 +4756,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const patterns = [
       /\b(20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2})?)\b/,
       /\b(\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2})?)\b/,
-      /\b(今天\s*\d{1,2}:\d{2}|昨天\s*\d{1,2}:\d{2}|\d{1,2}:\d{2})\b/
+      /((?:今天|昨天)\s*\d{1,2}:\d{2}|\b\d{1,2}:\d{2})\b/
     ];
     for (const pattern of patterns) {
       const match = value.match(pattern);
@@ -4654,7 +4819,8 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const cleanTitle = rawTitle
       .replace(/^\s*(?:[\[【]\s*(?:公告|置顶|精华|版规)\s*[\]】]\s*)+/g, '')
       .trim() || rawTitle;
-    const rowValue = text(row);
+    // textContent 会把紧挨的数字单元格拼成一串，导致日期边界丢失。
+    const rowValue = row.cells ? [...row.cells].map(text).join(' ') : text(row);
     const users = userLinksIn(row);
     const author = text(users[0]) || text(row.querySelector('.author, .b-author, [class*="author"]')) || '匿名用户';
     const latestAuthor = text(users.at(-1)) || '';
@@ -4689,7 +4855,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const card = document.createElement('article');
     card.className = 'bmui-topic-card';
     card.dataset.unread = String(topic.unread);
-    card.dataset.search = `${topic.title} ${topic.author} ${topic.latestAuthor}`.toLowerCase();
+    card.dataset.search = `${topic.fullTitle} ${topic.author} ${topic.latestAuthor} ${topic.badges.map((badge) => badge.label).join(' ')}`.toLowerCase();
 
     const badges = document.createElement('div');
     badges.className = 'bmui-topic-badges';
@@ -4721,7 +4887,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     if (topic.replyCount !== null) {
       const replies = document.createElement('span');
       replies.className = 'bmui-topic-replies';
-      replies.textContent = `💬 ${topic.replyCount}`;
+      replies.textContent = `${topic.replyCount} 回复`;
       replies.title = `${topic.replyCount} 条回复`;
       stats.appendChild(replies);
     }
@@ -4744,11 +4910,11 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   }
 
   function findBoardActions() {
-    const patterns = /新话题|发表主题|发表文章|发文|发帖|新主题/i;
+    const patterns = /^(?:[+＋]\s*)?(?:新话题|发表主题|发表文章|发文|发帖|新主题)$/;
     return unique([...document.querySelectorAll('a[href]')]
       .filter((a) => !a.closest(`#${BOARD_APP_ID}, #${ARTICLE_APP_ID}`))
-      .filter((a) => patterns.test(text(a))))
-      .slice(0, 2);
+      .filter((a) => !articleHref(a) && patterns.test(text(a))))
+      .slice(0, 1);
   }
 
   function makeUiButton(label, pressed, handler) {
@@ -4762,39 +4928,33 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   }
 
   function toggleTheme() {
-    const current = getValue(PREF_THEME, 'auto');
-    const resolvedDark = document.documentElement.dataset.bmuiTheme === 'dark';
-    const next = current === 'auto' ? (resolvedDark ? 'light' : 'dark') : (current === 'dark' ? 'light' : 'dark');
-    setValue(PREF_THEME, next);
-    document.documentElement.dataset.bmuiTheme = next;
-    document.documentElement.dataset.bcv4Theme = next;
+    const dark = document.documentElement.dataset.bmuiTheme === 'dark';
+    setValue(PREF_THEME, dark ? 'light' : 'dark');
+    document.dispatchEvent(new CustomEvent('bmui:themechange'));
   }
 
-  function boardSignature(topics) {
-    return [location.href, topics.length, topics[0]?.href, topics.at(-1)?.href].join('|');
+  function boardSignature(topics, pager) {
+    // 首尾链接相同也可能有新回复、已读状态改变、置顶或中间行被替换。
+    return JSON.stringify([location.href, pagerSignature(pager), topics.map((topic) => [
+      topic.href, topic.fullTitle, topic.author, topic.latestAuthor, topic.replyCount,
+      topic.date, topic.unread, topic.badges,
+    ])]);
   }
 
-  function renderBoard(force = false) {
-    if (!isBoardRoute() || isNewFrontend()) {
-      document.getElementById(BOARD_APP_ID)?.remove();
-      document.querySelectorAll('.bmui-original-topic-table').forEach((node) => node.classList.remove('bmui-original-topic-table'));
-      return;
-    }
+  function matchesTopic(searchText, terms) {
+    return terms.every((word) => searchText.includes(word));
+  }
 
-    const group = collectBoardGroups();
-    const topics = group.rows.map(parseTopic).filter(Boolean);
-    if (topics.length < 2 || !group.containers.length) return;
-
-    const signature = boardSignature(topics);
-    if (!force && signature === uiState.boardSignature && document.getElementById(BOARD_APP_ID)) return;
-
+  function clearBoard() {
     document.getElementById(BOARD_APP_ID)?.remove();
-    group.containers.forEach((container) => container.classList.add('bmui-original-topic-table'));
+    document.querySelectorAll('.bmui-original-topic-table, .bmui-original-board-control')
+      .forEach((node) => node.classList.remove('bmui-original-topic-table', 'bmui-original-board-control'));
+    uiState.boardSignature = '';
+  }
 
+  function createBoard() {
     const app = document.createElement('main');
     app.id = BOARD_APP_ID;
-    app.dataset.view = getValue(PREF_BOARD_MODE, 'cards');
-    app.dataset.density = getValue(PREF_BOARD_DENSITY, 'comfortable');
     app.setAttribute('aria-label', '现代版面主题列表');
 
     const header = document.createElement('header');
@@ -4803,63 +4963,126 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const heading = document.createElement('div');
     heading.className = 'bmui-board-heading';
     const h1 = document.createElement('h1');
-    h1.textContent = findBoardTitle();
     const subtitle = document.createElement('p');
-    subtitle.textContent = `${topics.length} 个主题 · 按 / 搜索`;
+    subtitle.setAttribute('role', 'status');
     heading.append(h1, subtitle);
 
     const search = document.createElement('label');
     search.className = 'bmui-board-search';
-    search.setAttribute('aria-label', '搜索当前页面主题');
     const input = document.createElement('input');
     input.type = 'search';
     input.placeholder = '搜索标题或作者';
+    input.setAttribute('aria-label', '搜索本页标题、作者或标签，多个关键词用空格分隔');
+    input.setAttribute('aria-keyshortcuts', '/');
+    input.title = '多个关键词用空格分隔，按 Esc 清空';
     input.autocomplete = 'off';
     const key = document.createElement('kbd');
     key.textContent = '/';
+    key.setAttribute('aria-hidden', 'true');
     search.append(input, key);
 
     const actions = document.createElement('div');
     actions.className = 'bmui-board-actions';
 
-    findBoardActions().forEach((source, index) => {
+    findBoardActions().forEach((source) => {
       if (!isSafeUrl(source.href)) return;
       const link = document.createElement('a');
-      link.className = `bmui-action-link${index === 0 ? ' bmui-primary-action' : ''}`;
+      link.className = 'bmui-action-link bmui-primary-action';
       link.href = source.href;
       link.textContent = text(source) || '发布主题';
       actions.appendChild(link);
+      source.classList.add('bmui-original-board-control');
     });
 
-    const viewButton = makeUiButton(app.dataset.view === 'cards' ? '列表' : '卡片', false, () => {
+    const viewButton = makeUiButton('列表', false, () => {
       const next = app.dataset.view === 'cards' ? 'list' : 'cards';
       app.dataset.view = next;
       setValue(PREF_BOARD_MODE, next);
       viewButton.textContent = next === 'cards' ? '列表' : '卡片';
     });
 
-    const densityButton = makeUiButton(app.dataset.density === 'compact' ? '舒适' : '紧凑', false, () => {
+    const densityButton = makeUiButton('紧凑', false, () => {
       const next = app.dataset.density === 'compact' ? 'comfortable' : 'compact';
       app.dataset.density = next;
       setValue(PREF_BOARD_DENSITY, next);
       densityButton.textContent = next === 'compact' ? '舒适' : '紧凑';
     });
 
+    viewButton.classList.add('bmui-view-button');
+    densityButton.classList.add('bmui-density-button');
     const themeButton = makeUiButton('主题', false, toggleTheme);
+    themeButton.classList.add('bmui-theme-button');
     const originalButton = makeUiButton('原始列表', uiState.boardOriginal, () => {
       uiState.boardOriginal = !uiState.boardOriginal;
-      originalButton.setAttribute('aria-pressed', String(uiState.boardOriginal));
-      originalButton.textContent = uiState.boardOriginal ? '现代列表' : '原始列表';
       syncShell();
+      syncBoardControls(app);
     });
+    originalButton.classList.add('bmui-original-button');
 
     actions.append(viewButton, densityButton, themeButton, originalButton);
     header.append(heading, search, actions);
     app.appendChild(header);
+    const body = document.createElement('div');
+    body.className = 'bmui-board-body';
+    app.appendChild(body);
+    return app;
+  }
+
+  function syncBoardControls(app) {
+    app.dataset.view = getValue(PREF_BOARD_MODE, 'cards') === 'list' ? 'list' : 'cards';
+    app.dataset.density = getValue(PREF_BOARD_DENSITY, 'comfortable') === 'compact' ? 'compact' : 'comfortable';
+    const view = app.querySelector('.bmui-view-button');
+    const density = app.querySelector('.bmui-density-button');
+    view.textContent = app.dataset.view === 'cards' ? '列表' : '卡片';
+    density.textContent = app.dataset.density === 'compact' ? '舒适' : '紧凑';
+    view.hidden = density.hidden = uiState.boardOriginal;
+    const original = app.querySelector('.bmui-original-button');
+    original.setAttribute('aria-pressed', String(uiState.boardOriginal));
+    original.textContent = uiState.boardOriginal ? '现代列表' : '原始列表';
+    app.querySelector('.bmui-theme-button').textContent = document.documentElement.dataset.bmuiTheme === 'dark' ? '浅色' : '深色';
+  }
+
+  function renderBoard(force = false) {
+    if (!isBoardRoute() || isNewFrontend() || shellDisabled()) {
+      if (uiState.boardSignature) clearBoard();
+      return;
+    }
+
+    const group = collectBoardGroups();
+    const topics = group.rows.map(parseTopic).filter(Boolean);
+    if (topics.length < 2 || !group.containers.length) {
+      clearBoard();
+      return;
+    }
 
     const pagerData = getPagerData('board');
+    const signature = boardSignature(topics, pagerData);
+    const existing = document.getElementById(BOARD_APP_ID);
+    const first = group.containers[0];
+    // 站点会用一张内容相同的新表替换旧表，也要重新隐藏并对齐插入点。
+    group.containers.forEach((node) => node.classList.add('bmui-original-topic-table'));
+    if (!force && signature === uiState.boardSignature && existing?.nextElementSibling === first) return;
+
+    // 只更新列表，保留搜索框本身，避免刷新打断中文输入和光标选区。
+    const app = existing || createBoard();
+    syncBoardControls(app);
+    const boardTitle = findBoardTitle();
+    app.querySelector('h1').textContent = boardTitle;
+    // 仅隐藏已完整替代的独立标题和纯分页，保留面包屑、跳转表单及其他操作。
+    document.querySelectorAll('.board-title, .b-head h1, .page, .pagination, .native-pager').forEach((node) => {
+      if (node.closest(`#${BOARD_APP_ID}`) || node.querySelector('button, input, select, form')) return;
+      const title = node.matches('.board-title, .b-head h1') && !node.querySelector('a') && text(node) === boardTitle;
+      const links = [...node.querySelectorAll('a[href]')];
+      const pager = pagerData && /^分页[：:]/.test(text(node)) && links.length &&
+        links.every((a) => routeKey(a.href, 'board') === routeKey(location.href, 'board'));
+      node.classList.toggle('bmui-original-board-control', Boolean(title || pager));
+    });
+    const subtitle = app.querySelector('.bmui-board-heading p');
+    const input = app.querySelector('.bmui-board-search input');
+    const body = app.querySelector('.bmui-board-body');
+    body.replaceChildren();
     const topPager = makePager(pagerData, 'bmui-board-top-pager');
-    if (topPager) app.appendChild(topPager);
+    if (topPager) body.appendChild(topPager);
 
     // 公告与置顶常年挂在版面顶部，每次进来都要先滚过它们才看到新帖，
     // 因此单独折叠。但只在确实分得出两组时才折叠：如果判定把所有主题都
@@ -4896,11 +5119,11 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       pinnedBox.addEventListener('toggle', () => {
         // 搜索期间的展开是临时的（见下方 input 处理），不能写进偏好，
         // 否则清空搜索后折叠状态就被搜索行为改掉了。
-        if (input.value.trim()) return;
+        if (!pinnedBox.isConnected || input.value.trim()) return;
         setValue(PREF_BOARD_PINNED, pinnedBox.open);
       });
 
-      app.appendChild(pinnedBox);
+      body.appendChild(pinnedBox);
     }
 
     const grid = document.createElement('section');
@@ -4913,19 +5136,21 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     empty.textContent = '没有找到匹配的主题';
     empty.hidden = true;
     grid.appendChild(empty);
-    app.appendChild(grid);
+    body.appendChild(grid);
 
     const bottomPager = makePager(pagerData, 'bmui-board-bottom-pager');
-    if (bottomPager) app.appendChild(bottomPager);
+    if (bottomPager) body.appendChild(bottomPager);
 
-    input.addEventListener('input', () => {
+    const cards = body.querySelectorAll('.bmui-topic-card');
+    const pinnedCount = pinnedBox?.querySelector('.bmui-pinned-count');
+    input.oninput = () => {
       const query = input.value.trim().toLowerCase();
+      const terms = query ? query.split(/\s+/) : [];
       let visible = 0;
       let pinnedHits = 0;
 
-      // 折叠区里的卡片也要参与筛选，否则搜索会「搜不到」被收起的置顶帖。
-      app.querySelectorAll('.bmui-topic-card').forEach((card) => {
-        const hidden = Boolean(query && !card.dataset.search.includes(query));
+      cards.forEach((card) => {
+        const hidden = !matchesTopic(card.dataset.search, terms);
         card.dataset.hidden = String(hidden);
         if (hidden) return;
         visible += 1;
@@ -4933,53 +5158,41 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       });
 
       if (pinnedBox) {
-        // 命中项在折叠区里就临时展开；清空搜索后回到用户自己的偏好。
-        pinnedBox.open = query
-          ? pinnedHits > 0
-          : getValue(PREF_BOARD_PINNED, false) === true;
+        pinnedBox.hidden = pinnedHits === 0;
+        pinnedCount.textContent = `${pinnedHits} 条`;
+        pinnedBox.open = query ? pinnedHits > 0 : getValue(PREF_BOARD_PINNED, false) === true;
       }
 
       empty.hidden = visible !== 0;
-      subtitle.textContent = query ? `${visible} 个匹配主题` : `${topics.length} 个主题 · 按 / 搜索`;
-    });
+      subtitle.textContent = query ? `${visible} / ${topics.length} 个主题` : `${topics.length} 个主题`;
+    };
+    input.oninput();
 
-    const firstContainer = group.containers[0];
-    firstContainer.parentNode?.insertBefore(app, firstContainer);
+    if (app.nextElementSibling !== first) first.before(app);
     uiState.boardSignature = signature;
   }
 
-  function currentPageNumber() {
-    const url = new URL(location.href);
-    const direct = url.searchParams.get('p');
-    if (direct && /^\d+$/.test(direct)) return Math.max(1, Number(direct));
-    const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
-    const hashPage = new URLSearchParams(hashQuery).get('p');
-    return hashPage && /^\d+$/.test(hashPage) ? Math.max(1, Number(hashPage)) : 1;
-  }
-
   function routeKey(urlLike, kind) {
-    let value;
     try {
       const url = new URL(urlLike, location.href);
-      value = `${url.pathname}${url.hash.split('?')[0]}`;
+      if (url.origin !== location.origin) return '';
+      const pattern = kind === 'article'
+        ? /^(?:#!?)?\/?article\/([^/?#]+)\/(\d+)\/?$/i
+        : /^(?:#!?)?\/?board\/([^/?#]+)\/?$/i;
+      const match = routeText(url).match(pattern);
+      return match ? match.slice(1).join('/') : '';
     } catch {
-      value = String(urlLike || '');
+      return '';
     }
-    const pattern = kind === 'article'
-      ? /(?:#!?)?article\/([^/?#]+)\/(\d+)/i
-      : /(?:#!?)?board\/([^/?#]+)/i;
-    const match = value.match(pattern);
-    return match ? match.slice(1).join('/') : '';
   }
 
   function pageFromUrl(href) {
     try {
       const url = new URL(href, location.href);
-      const direct = url.searchParams.get('p');
-      if (direct && /^\d+$/.test(direct)) return Number(direct);
-      const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
-      const hashPage = new URLSearchParams(hashQuery).get('p');
-      return hashPage && /^\d+$/.test(hashPage) ? Number(hashPage) : 1;
+      const params = hasHashRoute(url) ? new URLSearchParams(url.hash.split('?')[1]) : url.searchParams;
+      const page = params.get('p');
+      if (page === null) return 1;
+      return /^[1-9]\d*$/.test(page) && Number.isSafeInteger(Number(page)) ? Number(page) : 0;
     } catch {
       return 0;
     }
@@ -4987,13 +5200,14 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   function makePageUrl(page) {
     const url = new URL(location.href);
-    if (/#!?(?:article|board)\//i.test(url.hash)) {
+    if (hasHashRoute(url)) {
       const [path, query = ''] = url.hash.split('?');
       const params = new URLSearchParams(query);
       if (page <= 1) params.delete('p'); else params.set('p', String(page));
       const nextQuery = params.toString();
       url.hash = `${path}${nextQuery ? `?${nextQuery}` : ''}`;
     } else {
+      url.hash = '';
       if (page <= 1) url.searchParams.delete('p'); else url.searchParams.set('p', String(page));
     }
     return url.href;
@@ -5005,7 +5219,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   }
 
   function getPagerData(kind) {
-    const current = currentPageNumber();
+    const current = pageFromUrl(location.href) || 1;
     const currentKey = routeKey(location.href, kind);
     if (!currentKey) return null;
 
@@ -5013,17 +5227,19 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     let explicitPrev = '';
     let explicitNext = '';
 
-    [...document.querySelectorAll('a[href]')]
-      .filter((a) => !a.closest('.bmui-pager, .bmui-floating-pager'))
-      .forEach((anchor) => {
-        const href = anchor.href;
-        if (!href || routeKey(href, kind) !== currentKey) return;
-        const label = text(anchor);
-        const page = pageFromUrl(href);
-        if (page >= 1) pages.set(page, href);
-        if (/上一页|上页|^<+$|^‹$|^←$/i.test(label)) explicitPrev = href;
-        if (/下一页|下页|^>+$|^›$|^→$/i.test(label)) explicitNext = href;
-      });
+    // 正文里的楼层链接、引用和操作栏都不是分页。只读取论坛原生导航。
+    document.querySelectorAll('a[href]').forEach((anchor) => {
+      if (anchor.closest(`#${ARTICLE_APP_ID}, #${BOARD_APP_ID}, .bmui-floating-pager, .a-content-wrap, .a-func, #nice_view`)) return;
+      const href = anchor.href;
+      if (!href || !href.toLowerCase().includes(kind + '/') || routeKey(href, kind) !== currentKey) return;
+      const label = text(anchor);
+      const page = pageFromUrl(href);
+      if (!page || page === current) return;
+      if (page === 1 && !/^(?:1|首页|第一页|上(?:一)?页|<+|‹|←)$/.test(label) && !/[?&]p=1(?:&|#|$)/.test(href)) return;
+      pages.set(page, href);
+      if (page === current - 1 && /上一页|上页|^<+$|^‹$|^←$/i.test(label)) explicitPrev = href;
+      if (page === current + 1 && /下一页|下页|^>+$|^›$|^→$/i.test(label)) explicitNext = href;
+    });
 
     // 原生分页条的相邻页码链接 textContent 会直接拼接（<a>1</a><a>2</a>
     // 变成 "12"），因此绝不能从整页文本里扫数字，只信任真实锚点页号。
@@ -5060,6 +5276,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     node.textContent = label;
     if (safeHref) node.href = safeHref;
     if (disabled) node.setAttribute('aria-disabled', 'true');
+    if (label === '←' || label === '→') node.setAttribute('aria-label', label === '←' ? '上一页' : '下一页');
     return node;
   }
 
@@ -5070,42 +5287,48 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     nav.setAttribute('aria-label', '分页导航');
 
     nav.appendChild(makePageLink('← 上一页', data.prev, 'bmui-page-button', !data.prev));
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'bmui-page-button bmui-page-switch';
+    toggle.textContent = `${data.current} / ${data.last}`;
+    toggle.setAttribute('aria-label', `选择页码，第 ${data.current} 页，共 ${data.last} 页`);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', () => {
+      toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+    });
+    const options = document.createElement('span');
+    options.className = 'bmui-page-options';
+    nav.append(toggle, options);
     pagerPages(data.current, data.last).forEach((page) => {
       if (page === '…') {
         const dots = document.createElement('span');
         dots.className = 'bmui-page-ellipsis';
         dots.textContent = '…';
-        nav.appendChild(dots);
+        options.appendChild(dots);
         return;
       }
       const link = makePageLink(String(page), page === data.current ? '' : (data.pages.get(page) || makePageUrl(page)), 'bmui-page-number');
       if (page === data.current) link.setAttribute('aria-current', 'page');
-      nav.appendChild(link);
+      options.appendChild(link);
     });
     nav.appendChild(makePageLink('下一页 →', data.next, 'bmui-page-button', !data.next));
     return nav;
   }
 
   function pagerSignature(data) {
-    return data ? [data.kind, data.current, data.last, data.prev, data.next].join('|') : '';
+    return data ? JSON.stringify([data.kind, data.current, data.last, data.prev, data.next, [...data.pages]]) : '';
   }
 
-  function makeFloatingPager(data) {
-    const existing = document.querySelector('.bmui-floating-pager');
+  function clearFloatingPager() {
+    uiState.pagerObserver?.disconnect();
+    uiState.pagerObserver = null;
+    uiState.activePager = null;
+    document.querySelector('.bmui-floating-pager')?.remove();
+  }
+
+  function makeFloatingPager(data, controls) {
+    clearFloatingPager();
     const signature = pagerSignature(data);
-
-    if (!data || !isArticleRouteV6()) {
-      existing?.remove();
-      uiState.activePager = data;
-      return;
-    }
-
-    if (existing?.dataset.signature === signature) {
-      uiState.activePager = data;
-      return;
-    }
-
-    existing?.remove();
     const dock = document.createElement('nav');
     dock.className = 'bmui-floating-pager';
     dock.dataset.signature = signature;
@@ -5116,21 +5339,29 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     info.textContent = `${data.current} / ${data.last}`;
     dock.appendChild(info);
     dock.appendChild(makePageLink('→', data.next, 'bmui-page-button', !data.next));
+    // 页首或页尾已经有翻页入口时让出阅读空间，避免遮住回复和编辑器。
+    if (typeof IntersectionObserver === 'function') {
+      const visible = new Set();
+      dock.hidden = true;
+      uiState.pagerObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) visible.add(entry.target);
+          else visible.delete(entry.target);
+        }
+        dock.hidden = visible.size > 0;
+      });
+      controls.forEach((control) => uiState.pagerObserver.observe(control));
+    }
     document.body.appendChild(dock);
     uiState.activePager = data;
   }
 
   function enhanceArticlePager() {
-    if (!isArticleRouteV6() || isNewFrontend()) {
-      document.querySelectorAll('.bmui-article-top-pager, .bmui-article-bottom-pager, .bmui-floating-pager').forEach((node) => node.remove());
-      uiState.activePager = null;
-      return;
-    }
-
-    const data = getPagerData('article');
     const app = document.getElementById(ARTICLE_APP_ID);
-    if (!app || !data) {
-      makeFloatingPager(data);
+    const data = app && isArticleRouteV6() && !isNewFrontend() ? getPagerData('article') : null;
+    if (!data) {
+      app?.querySelectorAll('.bmui-article-top-pager, .bmui-article-bottom-pager').forEach((node) => node.remove());
+      if (uiState.activePager) clearFloatingPager();
       return;
     }
 
@@ -5139,14 +5370,14 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     const existingBottom = app.querySelector('.bmui-article-bottom-pager');
 
     if (existingTop?.dataset.signature === signature && existingBottom?.dataset.signature === signature) {
-      makeFloatingPager(data);
+      if (!document.querySelector('.bmui-floating-pager')) makeFloatingPager(data, [existingTop, existingBottom]);
       return;
     }
 
     existingTop?.remove();
     existingBottom?.remove();
     const toolbar = app.querySelector('.bcv-toolbar');
-    const comments = app.querySelector('.bcv-comments');
+    const comments = app.querySelector(':scope > .bcv-comments');
     const bottom = app.querySelector('.bcv-bottom');
     const topPager = makePager(data, 'bmui-article-top-pager');
     const bottomPager = makePager(data, 'bmui-article-bottom-pager');
@@ -5159,11 +5390,11 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       if (bottom) bottom.insertAdjacentElement('beforebegin', bottomPager);
       else comments?.insertAdjacentElement('afterend', bottomPager);
     }
-    makeFloatingPager(data);
+    makeFloatingPager(data, [topPager, bottomPager]);
   }
 
   function ensureBackToTop() {
-    if (document.getElementById('bmui-back-to-top') || isNewFrontend()) return;
+    if (!document.body || document.getElementById('bmui-back-to-top') || isNewFrontend()) return;
 
     // 按钮挂在 document.body 上，站点的 SPA 换页会把它一并清掉。此前每次
     // 重建都会再往 window 上挂一个 scroll 监听且从不解绑，旧闭包还会把已
@@ -5178,9 +5409,16 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     button.textContent = '↑';
     button.title = '返回顶部';
     button.setAttribute('aria-label', '返回顶部');
-    button.addEventListener('click', () => scrollTo({ top: 0, behavior: 'smooth' }), { signal: controller.signal });
+    button.addEventListener('click', () => scrollTo({
+      top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    }), { signal: controller.signal });
     document.body.appendChild(button);
-    const update = () => { button.dataset.visible = String(scrollY > 640); };
+    const update = () => {
+      const visible = scrollY > 640;
+      if (button.dataset.visible === String(visible)) return;
+      button.dataset.visible = String(visible);
+      button.tabIndex = visible ? 0 : -1;
+    };
     addEventListener('scroll', update, { passive: true, signal: controller.signal });
     update();
   }
@@ -5201,15 +5439,15 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
   function handleRoute() {
     if (uiState.url === location.href) return;
     uiState.url = location.href;
-    uiState.boardSignature = '';
+    clearFloatingPager();
     uiState.boardOriginal = false;
-    document.getElementById(BOARD_APP_ID)?.remove();
-    document.querySelectorAll('.bmui-original-topic-table').forEach((node) => node.classList.remove('bmui-original-topic-table'));
+    clearBoard();
     scheduleRun(true);
   }
 
   document.addEventListener('keydown', (event) => {
     const target = event.target;
+    if (event.defaultPrevented || isNewFrontend() || shellDisabled()) return;
     // isComposing：中文用户在拼音候选窗里敲的每一个键都会派发 keydown，
     // 拦截它们会直接打断输入法。<select> 的首字母跳转同理不能抢。
     if (event.isComposing || event.keyCode === 229) return;
@@ -5221,7 +5459,7 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
     const plainKey = !event.ctrlKey && !event.metaKey && !event.altKey;
 
-    if (!typing && plainKey && event.key === '/' && isBoardRoute()) {
+    if (!typing && plainKey && event.key === '/' && isBoardRoute() && !uiState.boardOriginal) {
       const input = document.querySelector(`#${BOARD_APP_ID} .bmui-board-search input`);
       if (input) {
         event.preventDefault();
@@ -5230,11 +5468,10 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
       return;
     }
 
-    // Escape 清空并退出搜索。此前没有任何键盘途径可以撤销筛选：输入框虽是
-    // type=search，但 WebKit 自带的清除按钮被右侧的 “/” 键帽盖住了。
+    // 其他编辑框或输入法使用 Esc 时不清空版面搜索。
     if (event.key === 'Escape' && plainKey) {
       const input = document.querySelector(`#${BOARD_APP_ID} .bmui-board-search input`);
-      if (input && (document.activeElement === input || input.value)) {
+      if (input && (document.activeElement === input || (!typing && input.value && !uiState.boardOriginal))) {
         event.preventDefault();
         input.value = '';
         input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -5244,13 +5481,12 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
     }
 
     if (!typing && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      // Shift + 方向键是系统级的“扩展选区”快捷键。只要页面里已经存在
-      // 选区或插入符，就必须让位给浏览器，否则用户划词引用时会被直接
-      // 翻页，选区与滚动位置一并丢失。
+      // 保留实际选区，普通点击留下的折叠选区不拦截翻页。
       if (event.ctrlKey || event.metaKey || event.altKey) return;
 
       const selection = window.getSelection?.();
-      if (selection && selection.rangeCount > 0 && selection.anchorNode) return;
+      if (selection && !selection.isCollapsed) return;
+      if (!isBoardRoute() && !isArticleRouteV6()) return;
 
       const data = uiState.activePager || getPagerData(isArticleRouteV6() ? 'article' : 'board');
       const href = event.key === 'ArrowLeft' ? data?.prev : data?.next;
@@ -5263,19 +5499,18 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   addEventListener('hashchange', handleRoute);
   addEventListener('popstate', handleRoute);
+  document.addEventListener('bcv4:routechange', handleRoute);
 
-  // 帖子视图切换「临时原版」/「持久停用」时立即跟进，不必等 1800ms 轮询。
+  // 切换原版时，立即同步整站界面。
   document.addEventListener('bcv4:statechange', () => {
     syncShell();
     if (!shellDisabled() && !isNewFrontend()) scheduleRun(true);
   });
 
-  // auto 主题此前只靠 1800ms 轮询感知系统深浅色切换，而帖子视图是即时
-  // 响应的，于是系统在日落自动切换时会出现长达 1.8 秒的两段式闪烁。
-  window.matchMedia?.('(prefers-color-scheme: dark)')
-    ?.addEventListener?.('change', () => {
-      if (getValue(PREF_THEME, 'auto') === 'auto') syncShell();
-    });
+  document.addEventListener('bcv4:themechange', () => {
+    const theme = document.querySelector(`#${BOARD_APP_ID} .bmui-theme-button`);
+    if (theme) theme.textContent = document.documentElement.dataset.bmuiTheme === 'dark' ? '浅色' : '深色';
+  });
 
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('整站界面：切换浅色 / 深色', toggleTheme);
@@ -5293,31 +5528,31 @@ html.${SHELL_CLASS} #${ARTICLE_APP_ID} { padding-bottom: 66px; }
 
   function bootProductUi() {
     runAll(true);
+    const ownUi = `#${BOARD_APP_ID}, #${ARTICLE_APP_ID}, #bmui-back-to-top, .bmui-pager, .bmui-floating-pager`;
     const observer = new MutationObserver((mutations) => {
-      const isOwnNode = (node) => node instanceof Element && (
-        node.id === BOARD_APP_ID ||
-        node.id === 'bmui-back-to-top' ||
-        node.matches('.bmui-pager, .bmui-floating-pager') ||
-        Boolean(node.closest(`#${BOARD_APP_ID}, .bmui-pager, .bmui-floating-pager`))
-      );
-
-      const meaningful = mutations.some((mutation) => {
-        if (mutation.target instanceof Element && mutation.target.closest(`#${BOARD_APP_ID}, .bmui-floating-pager, .bmui-pager`)) return false;
-        const changed = [...mutation.addedNodes, ...mutation.removedNodes];
-        return changed.some((node) => !isOwnNode(node));
+      if (uiState.url !== location.href) handleRoute();
+      if (isNewFrontend() || shellDisabled()) return;
+      const meaningful = mutations.some(({ target, type, addedNodes, removedNodes }) => {
+        const parent = target instanceof Element ? target : target.parentElement;
+        if (parent?.closest(ownUi)) return false;
+        if (type === 'characterData') return Boolean(parent?.closest('.bmui-original-topic-table, a[href]'));
+        if (type === 'attributes') return parent?.matches('a[href], .bmui-original-topic-table :is(tr, li)');
+        if ([...removedNodes].some((node) => node.id === BOARD_APP_ID && !document.getElementById(BOARD_APP_ID))) return true;
+        return [...addedNodes, ...removedNodes].some((node) => {
+          if (node.id === ARTICLE_APP_ID) return true;
+          if (node instanceof Element) return !node.matches(ownUi);
+          return Boolean(parent?.closest('.bmui-original-topic-table, a[href]'));
+        });
       });
-      if (meaningful) scheduleRun(false);
+      if (meaningful) scheduleRun();
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-
-    setInterval(() => {
-      syncShell();
-      // 用户要求原版时，这里必须停手。此前这个轮询会在 1.8 秒后把
-      // 悬浮翻页器和回到顶部按钮重新装回“原版”页面上。
-      if (shellDisabled() || isNewFrontend()) return;
-      if (isBoardRoute() && !document.getElementById(BOARD_APP_ID)) renderBoard(true);
-      if (isArticleRouteV6()) enhanceArticlePager();
-    }, 1800);
+    observer.observe(document.documentElement, {
+      childList: true, characterData: true, subtree: true, attributeFilter: ['href', 'class'],
+    });
+    // 前进/后退缓存恢复时可能没有 DOM 变动。
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) scheduleRun();
+    });
   }
 
   if (document.readyState === 'loading') {

@@ -1,34 +1,45 @@
 # 北邮人论坛 · Modern UI
 
-将 [北邮人论坛](https://bbs.byr.cn)（bbs.byr.cn）的经典界面升级为现代产品风格的用户脚本（Userscript）。
-
-## 功能
-
-- **帖子详情页**：重构为现代评论区视图，楼主正文置顶，楼层评论以卡片呈现
-- **版面列表**：卡片化展示，支持搜索（按 `/` 聚焦）、卡片 / 列表视图切换、舒适 / 紧凑密度
-- **分页增强**：顶部、底部及悬浮翻页器，`Shift + ← / →` 快捷翻页
-- **工具栏**：版面首页、只看楼主、折叠引用、深色模式、临时原版
-- **匿名回复**：开关与论坛原生回复表单实时同步
-- **跨页稳定**：翻页时楼主正文保持可见，评论数显示全帖总量
+为[北邮人论坛](https://bbs.byr.cn)经典版提供版面搜索、帖子阅读和翻页工具。脚本使用论坛原有的回复表单，支持浅色、深色和跟随系统。
 
 ## 安装
 
-1. 安装用户脚本管理器：[Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)
-2. 从 [Greasy Fork](https://greasyfork.org/) 安装，或直接安装 [`byr-modern-ui.user.js`](https://raw.githubusercontent.com/daypu/byr-modern-ui/main/byr-modern-ui.user.js)
-3. 打开 https://bbs.byr.cn 即自动生效；点击工具栏「临时原版」可随时切回原始界面
+1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)。
+2. [安装 main 分支的脚本](https://raw.githubusercontent.com/daypu/byr-modern-ui/main/byr-modern-ui.user.js)。试用本地修改时，在脚本管理器中新建脚本，用本地 [byr-modern-ui.user.js](byr-modern-ui.user.js) 的完整内容替换模板并保存。只启用一个版本。
+3. 打开或刷新 [bbs.byr.cn](https://bbs.byr.cn)。新版前端 `/n/` 不启用经典版阅读界面。
 
-## 开发
+## 使用
 
-脚本为单文件 [`byr-modern-ui.user.js`](byr-modern-ui.user.js)，测试基于 Node 内置测试运行器，直接从源码提取函数验证，无需依赖：
+| 场景 | 操作 |
+| --- | --- |
+| 搜索当前版面页 | 按 `/` 聚焦，按 `Esc` 清空。用空格组合标题、作者、最后回复人或标签，例如 `公告 新生`。命中的置顶帖会临时展开。 |
+| 切换列表 | 选择卡片或列表、舒适或紧凑。切换到原始列表后，可点「现代列表」返回。 |
+| 阅读帖子 | 在桌面端切换窄版、标准、宽版或满宽。手机自动适配屏幕。可折叠精彩回复，也可以单独展开一条长引用。 |
+| 只看楼主 | 标题下方显示本页的楼主回复数，同帖连续翻页保留筛选。首页加载失败时仍可读本页回复。 |
+| 翻页 | 按 `Shift + ←` 或 `Shift + →`。手机上点当前页码展开页码列表。滚动到帖子中段时显示悬浮翻页器。 |
+| 回复 | 点「写评论」定位到论坛原生编辑器。原表单提供匿名选项时，底部开关会与它同步。 |
+| 切回原版 | 帖子页点「临时原版」或按 `Alt + Shift + C`，再按一次可恢复。长期停用可用脚本管理器菜单。 |
+
+搜索只筛选当前页。列表刷新会保留搜索词和光标位置。翻到帖子后续页时先显示本页回复，再加载楼主正文。同一帖连续翻页复用首页请求，离开帖子后释放。
+
+## 开发与测试
+
+脚本为单个文件，无需构建。使用 Node.js 22 运行无依赖测试。
 
 ```bash
-node --test "tests/*.test.js"
+node --check byr-modern-ui.user.js
+node --test tests/*.test.js
 ```
 
-## 反馈
+可选的 [Chromium 测试](tests/browser/smoke.cjs) 会加载完整脚本，用模拟页面检查窄屏布局、中文输入、翻页、异步请求和匿名开关。所有请求均在本地拦截，无需论坛账号。在 macOS 或 Linux 上可将测试工具安装到临时目录。
 
-问题与建议请提交到 [Issues](https://github.com/daypu/byr-modern-ui/issues)。
+```bash
+deps="$(mktemp -d)"
+npm install --prefix "$deps" playwright-core@1.66.1
+"$deps/node_modules/.bin/playwright-core" install chromium --only-shell
+NODE_PATH="$deps/node_modules" node --test tests/browser/smoke.cjs
+```
 
-## 许可
+## 反馈与许可
 
-[MIT](LICENSE)
+欢迎在 [Issues](https://github.com/daypu/byr-modern-ui/issues) 反馈问题或建议。项目采用 [MIT 许可](LICENSE)。

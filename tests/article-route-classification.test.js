@@ -146,3 +146,12 @@ for (const [endpoint, description] of [
     assert.strictEqual(result, false, `${endpoint} returns JSON and must not be decorated`);
   });
 }
+
+test('a board hash takes precedence over the previous article pathname', () => {
+  assert.equal(isArticleRouteFor('https://bbs.byr.cn/article/Talking/123?p=2#!board/Talking'), false);
+});
+
+test('the new frontend never activates the classic article renderer', () => {
+  assert.equal(isArticleRouteFor('https://bbs.byr.cn/n/article/Talking/123'), false);
+  assert.equal(isArticleRouteFor('https://bbs.byr.cn/n/#!article/Talking/123'), false);
+});

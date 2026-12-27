@@ -223,3 +223,28 @@ test('parseTotalCommentCount() ignores unrelated numbers that are not labelled �
   // Then: none of those unrelated numbers are mistaken for the post count.
   assert.strictEqual(result, null, 'unrelated numbers must never be mistaken for the 贴数/文章数 label');
 });
+
+test('first-page recovery drops floor anchors and supports slash-prefixed hash routes', () => {
+  const { firstArticlePageUrl } = loadPaginationFunctions();
+  for (const url of [
+    'https://bbs.byr.cn/article/Job/100?p=2#floor12',
+    'https://bbs.byr.cn/#!/article/Job/100?p=3',
+    'https://bbs.byr.cn/board/Job?p=4#!article/Job/100?p=2',
+  ]) {
+    assert.equal(firstArticlePageUrl(url), 'https://bbs.byr.cn/article/Job/100');
+  }
+});
+
+test('the active hash route owns the page number even if the old URL has a query', () => {
+  const source = fs.readFileSync(SOURCE_PATH, 'utf8');
+  const getPage = new Function('location', extractFunctionSource(source, 'getPageNumber') + '\nreturn getPageNumber();');
+  for (const [path, page] of [
+    ['/board/Job?p=7#!article/Job/100?p=2', 2],
+    ['/board/Job?p=7#!article/Job/100', 1],
+    ['/article/Job/100?p=7#floor63', 7],
+    ['/article/Job/100?p=9007199254740992', 1],
+    ['/article/Job/100?p=-1', 1],
+  ]) {
+    assert.equal(getPage(new URL(path, 'https://bbs.byr.cn')), page);
+  }
+});
